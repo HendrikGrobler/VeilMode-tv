@@ -27,16 +27,20 @@ class VeilModeSceneOverlay extends StatelessWidget {
 
         final accent = switch (state.kind) {
           VeilModeSceneBannerKind.initializing => Colors.amber,
+          VeilModeSceneBannerKind.reconnecting => Colors.amber,
           VeilModeSceneBannerKind.skipStart => Colors.deepOrangeAccent,
           VeilModeSceneBannerKind.inScene => Colors.amber,
           VeilModeSceneBannerKind.skipEnd => Colors.greenAccent,
+          VeilModeSceneBannerKind.degraded => Colors.orangeAccent,
         };
 
         final icon = switch (state.kind) {
           VeilModeSceneBannerKind.initializing => Symbols.hourglass_top_rounded,
+          VeilModeSceneBannerKind.reconnecting => Symbols.sync_rounded,
           VeilModeSceneBannerKind.skipStart => Symbols.fast_forward_rounded,
           VeilModeSceneBannerKind.inScene => Symbols.warning_rounded,
           VeilModeSceneBannerKind.skipEnd => Symbols.check_circle_rounded,
+          VeilModeSceneBannerKind.degraded => Symbols.error_outline_rounded,
         };
 
         final maxWidth = math.min(560.0, MediaQuery.sizeOf(context).width * 0.88);
@@ -66,7 +70,8 @@ class VeilModeSceneOverlay extends StatelessWidget {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (state.kind == VeilModeSceneBannerKind.initializing)
+                              if (state.kind == VeilModeSceneBannerKind.initializing ||
+                                  state.kind == VeilModeSceneBannerKind.reconnecting)
                                 SizedBox(
                                   width: 14,
                                   height: 14,

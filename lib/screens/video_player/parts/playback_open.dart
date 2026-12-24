@@ -158,12 +158,44 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     unawaited(controller.start(startPosition: startPosition));
   }
 
+  bool _shouldHoldPlaybackForSceneDetection({
+    required SettingsService settingsService,
+    required MediaServerClient? mediaClient,
+  }) {
+    if (widget.isLive) return false;
+    if (mediaClient is! PlexClient) return false;
+    final plexToken = mediaClient.config.token;
+    if (plexToken == null || plexToken.isEmpty) return false;
+    if (!settingsService.read(SettingsService.veilModeSceneDetectionEnabled)) return false;
+    return settingsService.read(SettingsService.famvidSidecarUrl).trim().isNotEmpty;
+  }
+
+  int _resolveSceneAudioStreamIndex({
+    required PlaybackInitializationResult result,
+    required AudioTrack? preferredAudioTrack,
+  }) {
+    final audioTracks = result.mediaInfo?.audioTracks ?? const <MediaAudioTrack>[];
+    if (audioTracks.isEmpty) return 0;
+    if (preferredAudioTrack != null) {
+      for (var i = 0; i < audioTracks.length; i++) {
+        if (audioTracks[i].id.toString() == preferredAudioTrack.id) return i;
+      }
+    }
+    for (var i = 0; i < audioTracks.length; i++) {
+      if (audioTracks[i].selected) return i;
+    }
+    return 0;
+  }
+
   void _startVeilModeSceneForItem({
     required Player currentPlayer,
     required SettingsService settingsService,
     required MediaItem metadata,
     required MediaServerClient? mediaClient,
     required Duration startPosition,
+    required bool holdControlledExternally,
+    int audioStreamIndex = 0,
+    String? subtitleStreamId,
   }) {
     _veilModeScene?.dispose();
     _veilModeScene = null;
@@ -182,6 +214,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       ratingKey: metadata.id,
       player: currentPlayer,
       initiallyEnabled: initiallyEnabled,
+      audioStreamIndex: audioStreamIndex,
+      subtitleStreamId: subtitleStreamId,
       onError: (message) {
         if (mounted && !_shuttingDown) {
           showErrorSnackBar(context, message);
@@ -190,7 +224,12 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     );
     _veilModeScene = controller;
     if (mounted) _setPlayerState(() {});
-    unawaited(controller.initializeIfEnabled(startPosition: startPosition));
+    unawaited(
+      controller.initializeIfEnabled(
+        startPosition: startPosition,
+        holdControlledExternally: holdControlledExternally,
+      ),
+    );
   }
 
   Future<PlaybackSubtitleSelection> _resolveSubtitleSelectionForOpen({
@@ -1215,7 +1254,12 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       if (beforeArm != null && !await beforeArm()) return false;
 
       frameRatePlan.armFirstFrameGate(outcome, _frameRate);
-      final shouldAutoPlay = shouldAutoStart && !frameRatePlan.holdPlaybackStart;
+      final sceneHoldPlaybackStart = _shouldHoldPlaybackForSceneDetection(
+        settingsService: settingsService,
+        mediaClient: mediaClient(),
+      );
+      final combinedHoldPlaybackStart = frameRatePlan.holdPlaybackStart || sceneHoldPlaybackStart;
+      final shouldAutoPlay = shouldAutoStart && !combinedHoldPlaybackStart;
 
       // Sidecars ride along with open() so tracks are discovered in a single
       // prepare/loadfile cycle.
@@ -1257,10 +1301,20 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
         openSubtitleSelection = openSession.subtitleSelection;
       }
 
-      if (!await afterMediaOpened(shouldAutoPlay, frameRatePlan.holdPlaybackStart, wtOwnsStart)) return false;
+      if (!await afterMediaOpened(shouldAutoPlay, combinedHoldPlaybackStart, wtOwnsStart)) return false;
     }
 
     if (beforeTrackSetup != null && !await beforeTrackSetup()) return false;
+
+    final sceneHoldPlaybackStart = _shouldHoldPlaybackForSceneDetection(
+      settingsService: settingsService,
+      mediaClient: mediaClient(),
+    );
+    final sceneAudioStreamIndex = _resolveSceneAudioStreamIndex(
+      result: result,
+      preferredAudioTrack: preferredAudioTrack,
+    );
+    final sceneSubtitleStreamId = openSubtitleSelection.primarySourceStreamId?.toString();
 
     _startFamvidFilterForItem(
       currentPlayer: currentPlayer,
@@ -1275,6 +1329,9 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       metadata: metadata,
       mediaClient: mediaClient(),
       startPosition: resumePosition() ?? Duration.zero,
+      holdControlledExternally: sceneHoldPlaybackStart,
+      audioStreamIndex: sceneAudioStreamIndex,
+      subtitleStreamId: sceneSubtitleStreamId,
     );
 
     // Track manager: owns track selection and Plex immediate stream writes.
@@ -1319,14 +1376,32 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       // Paused opens use the same no-resume branch as an externally
       // coordinated start: no new play intent is manufactured, and a Watch
       // Together owner also gets its readiness hold released.
-      resumeAfterStartupGate: (reason) => _finishPlaybackAfterStartupGate(
+      resumeAfterStartupGate: (reason) async {
+        if (sceneHoldPlaybackStart && _veilModeScene != null) {
+          await _veilModeScene!.waitForOpeningGate();
+          if (!isCurrent()) return;
+        }
+        await _finishPlaybackAfterStartupGate(
+          currentPlayer: currentPlayer,
+          reason: reason,
+          shouldResume: shouldAutoStart,
+          watchTogetherOwnsStart: wtOwnsStart,
+          wtStartupHold: wtStartupHold?.call(),
+        );
+      },
+    );
+
+    if (!frameRatePlan.holdPlaybackStart && sceneHoldPlaybackStart && _veilModeScene != null) {
+      await _veilModeScene!.waitForOpeningGate();
+      if (!isCurrent()) return false;
+      await _finishPlaybackAfterStartupGate(
         currentPlayer: currentPlayer,
-        reason: reason,
+        reason: 'veilmode-scene-opening-gate',
         shouldResume: shouldAutoStart,
         watchTogetherOwnsStart: wtOwnsStart,
         wtStartupHold: wtStartupHold?.call(),
-      ),
-    );
+      );
+    }
 
     return true;
   }

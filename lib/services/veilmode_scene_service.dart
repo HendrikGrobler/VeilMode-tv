@@ -45,7 +45,14 @@ class VeilModeSceneRange {
   }
 }
 
-enum VeilModeSceneBannerKind { initializing, skipStart, inScene, skipEnd }
+enum VeilModeSceneBannerKind {
+  initializing,
+  skipStart,
+  inScene,
+  skipEnd,
+  reconnecting,
+  degraded,
+}
 
 class VeilModeSceneBannerState {
   final VeilModeSceneBannerKind kind;
@@ -67,6 +74,8 @@ class VeilModeSceneBannerState {
 /// endpoints (`/v1/scene/session`) and drives visual shadow-mode preview indicators
 /// without seeking playback.
 class VeilModeSceneController extends ChangeNotifier {
+  static const int _maxReconnectAttempts = 5;
+
   final String sidecarBaseUrl;
   final String plexToken;
   final String ratingKey;
@@ -83,11 +92,21 @@ class VeilModeSceneController extends ChangeNotifier {
   Timer? _initTimeoutTimer;
   Timer? _startToInSceneTimer;
   Timer? _endToastTimer;
+  Timer? _degradedToastTimer;
+  Timer? _reconnectTimer;
+  Completer<void>? _openingGateCompleter;
+
+  int _audioStreamIndex;
+  String? _subtitleStreamId;
 
   bool _enabled;
   bool _isInitializing = false;
   bool _pausedForInit = false;
+  bool _holdControlledExternally = false;
+  bool _gateSkipped = false;
+  bool _reconnecting = false;
   bool _disposed = false;
+  int _reconnectAttempts = 0;
   int _requestGeneration = 0;
   String? _sessionId;
 
@@ -102,34 +121,72 @@ class VeilModeSceneController extends ChangeNotifier {
     required this.ratingKey,
     required this.player,
     required bool initiallyEnabled,
+    int audioStreamIndex = 0,
+    String? subtitleStreamId,
     this.onError,
     http.Client? httpClient,
   })  : sidecarBaseUrl = sidecarUrl.trim().replaceAll(RegExp(r'/+$'), ''),
         _initiallyEnabled = initiallyEnabled,
         _enabled = initiallyEnabled,
+        _audioStreamIndex = audioStreamIndex < 0 ? 0 : audioStreamIndex,
+        _subtitleStreamId = subtitleStreamId,
         _httpClient = httpClient ?? http.Client();
 
   bool get isEnabled => _enabled;
   bool get isInitializing => _isInitializing;
+  bool get isReconnecting => _reconnecting;
   bool get hasOverride => _enabled != _initiallyEnabled;
   VeilModeSceneBannerState? get bannerState => _bannerState;
   List<VeilModeSceneRange> get ranges => List<VeilModeSceneRange>.unmodifiable(_ranges);
 
   String get statusLabel {
     if (_isInitializing) return 'Initializing…';
+    if (_reconnecting) return 'Reconnecting…';
     return _enabled ? 'On' : 'Off';
   }
 
+  /// Updates the active audio/subtitle tracks used if a session is created or recreated.
+  void updateTracks({int? audioStreamIndex, String? subtitleStreamId}) {
+    if (audioStreamIndex != null) {
+      _audioStreamIndex = audioStreamIndex < 0 ? 0 : audioStreamIndex;
+    }
+    if (subtitleStreamId != null) {
+      _subtitleStreamId = subtitleStreamId.isEmpty ? null : subtitleStreamId;
+    }
+  }
+
+  /// Waits for the opening gate to complete or time out (used when playback-open
+  /// holds playback start externally before autoplay begins).
+  Future<void> waitForOpeningGate() {
+    final c = _openingGateCompleter;
+    if (c == null) return Future<void>.value();
+    return c.future;
+  }
+
   /// Starts scene detection immediately if the global setting was enabled at open time.
-  Future<void> initializeIfEnabled({required Duration startPosition}) async {
+  /// When [holdControlledExternally] is true, the caller owns holding and resuming playback
+  /// via [waitForOpeningGate] so this controller does not race with autoplay.
+  Future<void> initializeIfEnabled({
+    required Duration startPosition,
+    bool holdControlledExternally = false,
+  }) async {
     if (!_initiallyEnabled || _disposed) return;
+    _holdControlledExternally = holdControlledExternally;
+    if (holdControlledExternally) {
+      _openingGateCompleter ??= Completer<void>();
+    }
     if (sidecarBaseUrl.isEmpty) {
       _enabled = false;
+      _completeOpeningGate();
       notifyListeners();
       onError?.call('Configure VeilMode Sidecar URL in Settings to enable Scene Detection');
       return;
     }
-    await _startSession(startPosition: startPosition, pauseDuringInit: true);
+    await _startSession(
+      startPosition: startPosition,
+      pauseDuringInit: !holdControlledExternally,
+      showInitBanner: true,
+    );
   }
 
   /// Toggles Scene Detection for the current playback item.
@@ -142,9 +199,15 @@ class VeilModeSceneController extends ChangeNotifier {
         onError?.call('Configure VeilMode Sidecar URL in Settings first');
         return;
       }
+      _holdControlledExternally = false;
       _enabled = true;
+      _reconnectAttempts = 0;
       notifyListeners();
-      await _startSession(startPosition: player.currentPosition, pauseDuringInit: true);
+      await _startSession(
+        startPosition: player.currentPosition,
+        pauseDuringInit: true,
+        showInitBanner: true,
+      );
     } else {
       await _stopSession(resumeIfPausedForInit: true);
       _enabled = false;
@@ -155,10 +218,14 @@ class VeilModeSceneController extends ChangeNotifier {
   Future<void> _startSession({
     required Duration startPosition,
     required bool pauseDuringInit,
+    required bool showInitBanner,
   }) async {
     final gen = ++_requestGeneration;
     await _teardownActiveSession();
-    if (_disposed || gen != _requestGeneration) return;
+    if (_disposed || gen != _requestGeneration) {
+      _completeOpeningGate();
+      return;
+    }
 
     if (pauseDuringInit && player.state.playing) {
       _pausedForInit = true;
@@ -167,28 +234,48 @@ class VeilModeSceneController extends ChangeNotifier {
       } catch (e) {
         appLogger.d('[VeilModeScene] Pause for init failed: $e');
       }
-      if (_disposed || gen != _requestGeneration) return;
+      if (_disposed || gen != _requestGeneration) {
+        _completeOpeningGate();
+        return;
+      }
     }
 
-    _isInitializing = true;
+    _reconnecting = false;
+    _gateSkipped = false;
     _ranges = const [];
     _activeRangeId = null;
     _activeRange = null;
-    _bannerState = VeilModeSceneBannerState(
-      kind: VeilModeSceneBannerKind.initializing,
-      title: 'Initializing scene detection…',
-      timeSpanLabel: formatSceneMs(startPosition.inMilliseconds),
-    );
-    notifyListeners();
 
-    _initTimeoutTimer?.cancel();
-    _initTimeoutTimer = Timer(const Duration(seconds: 45), () {
-      if (_disposed || gen != _requestGeneration || !_isInitializing) return;
-      appLogger.w('[VeilModeScene] Opening gate timed out; resuming playback');
-      _finishInit(gen, resumePlayback: true, timedOut: true);
-    });
+    if (showInitBanner) {
+      _isInitializing = true;
+      _bannerState = VeilModeSceneBannerState(
+        kind: VeilModeSceneBannerKind.initializing,
+        title: 'Initializing scene detection…',
+        timeSpanLabel: formatSceneMs(startPosition.inMilliseconds),
+      );
+      notifyListeners();
+
+      _initTimeoutTimer?.cancel();
+      _initTimeoutTimer = Timer(const Duration(seconds: 45), () {
+        if (_disposed || gen != _requestGeneration || !_isInitializing) return;
+        appLogger.w('[VeilModeScene] Opening gate timed out; resuming playback');
+        _finishInit(gen, resumePlayback: true, timedOut: true);
+      });
+    }
 
     try {
+      final body = <String, Object?>{
+        'ratingKey': ratingKey,
+        'audioStreamIndex': _audioStreamIndex,
+        'playbackPosSec': startPosition.inSeconds < 0 ? 0 : startPosition.inSeconds,
+        'paddingSec': 0,
+        'enabledCategories': ['sexual_activity', 'nudity'],
+        'includeRecap': true,
+      };
+      if (_subtitleStreamId != null && _subtitleStreamId!.isNotEmpty) {
+        body['subtitleStreamId'] = _subtitleStreamId;
+      }
+
       final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session'),
@@ -196,17 +283,20 @@ class VeilModeSceneController extends ChangeNotifier {
               'Content-Type': 'application/json',
               'X-Plex-Token': plexToken,
             },
-            body: jsonEncode({
-              'ratingKey': ratingKey,
-              'playbackPosSec': startPosition.inSeconds < 0 ? 0 : startPosition.inSeconds,
-              'paddingSec': 0,
-              'enabledCategories': ['sexual_activity', 'nudity'],
-              'includeRecap': true,
-            }),
+            body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 25));
 
-      if (_disposed || gen != _requestGeneration) return;
+      if (_disposed || gen != _requestGeneration) {
+        // Prevent orphaned sidecar session created after dispose/disable (#8)
+        final maybePayload = _tryDecodeMap(res.body);
+        final orphanId = maybePayload?['sessionId'] as String?;
+        if (orphanId != null && orphanId.isNotEmpty) {
+          unawaited(_sendDeleteSession(orphanId));
+        }
+        _completeOpeningGate();
+        return;
+      }
 
       if (res.statusCode < 200 || res.statusCode >= 300) {
         final decoded = _tryDecodeMap(res.body);
@@ -220,16 +310,8 @@ class VeilModeSceneController extends ChangeNotifier {
       }
 
       final payload = _tryDecodeMap(res.body);
-      if (payload == null) {
-        await _stopSession(resumeIfPausedForInit: true);
-        _enabled = false;
-        notifyListeners();
-        onError?.call('Invalid response from VeilMode sidecar');
-        return;
-      }
-
-      final sessionId = payload['sessionId'] as String?;
-      if (sessionId == null || sessionId.isEmpty) {
+      final sessionId = payload?['sessionId'] as String?;
+      if (payload == null || sessionId == null || sessionId.isEmpty) {
         await _stopSession(resumeIfPausedForInit: true);
         _enabled = false;
         notifyListeners();
@@ -241,6 +323,9 @@ class VeilModeSceneController extends ChangeNotifier {
       _ranges = _parseRanges(payload['ranges']);
       final openingGateReady = payload['openingGateReady'] == true;
       final gateSkipped = payload['gateSkipped'] == true;
+      final degraded = payload['degraded'] == true;
+      _gateSkipped = gateSkipped;
+      _reconnectAttempts = 0;
 
       _positionSubscription?.cancel();
       _positionSubscription = player.streams.position.listen(_onPositionTick);
@@ -255,14 +340,17 @@ class VeilModeSceneController extends ChangeNotifier {
       }
 
       if (openingGateReady) {
-        _finishInit(gen, resumePlayback: true);
+        _finishInit(gen, resumePlayback: true, degraded: degraded);
       }
 
       if (!gateSkipped) {
         _openSseStream(sessionId, gen);
       }
     } catch (e) {
-      if (_disposed || gen != _requestGeneration) return;
+      if (_disposed || gen != _requestGeneration) {
+        _completeOpeningGate();
+        return;
+      }
       appLogger.w('[VeilModeScene] Failed to start session: $e');
       await _stopSession(resumeIfPausedForInit: true);
       _enabled = false;
@@ -271,7 +359,19 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
-  void _finishInit(int generation, {required bool resumePlayback, bool timedOut = false}) {
+  void _completeOpeningGate() {
+    final c = _openingGateCompleter;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+  }
+
+  void _finishInit(
+    int generation, {
+    required bool resumePlayback,
+    bool timedOut = false,
+    bool degraded = false,
+  }) {
     if (_disposed || generation != _requestGeneration) return;
     _initTimeoutTimer?.cancel();
     _initTimeoutTimer = null;
@@ -282,19 +382,49 @@ class VeilModeSceneController extends ChangeNotifier {
       _bannerState = null;
     }
 
-    if (wasInit || timedOut) {
+    _completeOpeningGate();
+
+    if (degraded || timedOut) {
+      _showDegradedBanner(
+        title: timedOut
+            ? 'Scene detection timed out'
+            : 'Scene detection partially unavailable',
+        summary: timedOut
+            ? 'Continuing playback while detection catches up.'
+            : 'One or more opening segments could not be reviewed.',
+      );
+    } else if (wasInit) {
       notifyListeners();
     }
 
-    if (resumePlayback && _pausedForInit) {
+    if (resumePlayback && !_holdControlledExternally && _pausedForInit) {
       _pausedForInit = false;
       unawaited(player.play().catchError((Object e) {
         appLogger.d('[VeilModeScene] Resume after init failed: $e');
       }));
     }
 
-    // Evaluate immediately against current position so already-inside scenes appear right away.
-    _onPositionTick(player.currentPosition);
+    if (!degraded && !timedOut) {
+      _onPositionTick(player.currentPosition);
+    }
+  }
+
+  void _showDegradedBanner({required String title, String? summary}) {
+    _degradedToastTimer?.cancel();
+    _bannerState = VeilModeSceneBannerState(
+      kind: VeilModeSceneBannerKind.degraded,
+      title: title,
+      summary: summary,
+    );
+    notifyListeners();
+    _degradedToastTimer = Timer(const Duration(seconds: 6), () {
+      if (_disposed) return;
+      if (_bannerState?.kind == VeilModeSceneBannerKind.degraded) {
+        _bannerState = null;
+        notifyListeners();
+        _onPositionTick(player.currentPosition);
+      }
+    });
   }
 
   /// Debounced seek notification so the sidecar cancels obsolete jobs and prioritizes the new playhead.
@@ -307,7 +437,9 @@ class VeilModeSceneController extends ChangeNotifier {
     _startToInSceneTimer = null;
     _endToastTimer?.cancel();
     _endToastTimer = null;
-    if (_bannerState != null && _bannerState!.kind != VeilModeSceneBannerKind.initializing) {
+    if (_bannerState != null &&
+        _bannerState!.kind != VeilModeSceneBannerKind.initializing &&
+        _bannerState!.kind != VeilModeSceneBannerKind.reconnecting) {
       _bannerState = null;
       notifyListeners();
     }
@@ -321,7 +453,7 @@ class VeilModeSceneController extends ChangeNotifier {
   }
 
   void _onPositionTick(Duration position) {
-    if (_disposed || !_enabled || _isInitializing) return;
+    if (_disposed || !_enabled || _isInitializing || _reconnecting) return;
 
     final posMs = position.inMilliseconds;
     VeilModeSceneRange? match;
@@ -338,6 +470,8 @@ class VeilModeSceneController extends ChangeNotifier {
         _activeRange = match;
         _endToastTimer?.cancel();
         _endToastTimer = null;
+        _degradedToastTimer?.cancel();
+        _degradedToastTimer = null;
         _startToInSceneTimer?.cancel();
 
         _bannerState = VeilModeSceneBannerState(
@@ -410,7 +544,10 @@ class VeilModeSceneController extends ChangeNotifier {
             notifyListeners();
           }
         });
-      } else if (_bannerState != null && _bannerState!.kind != VeilModeSceneBannerKind.initializing) {
+      } else if (_bannerState != null &&
+          _bannerState!.kind != VeilModeSceneBannerKind.initializing &&
+          _bannerState!.kind != VeilModeSceneBannerKind.reconnecting &&
+          _bannerState!.kind != VeilModeSceneBannerKind.degraded) {
         _bannerState = null;
         notifyListeners();
       }
@@ -419,7 +556,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
   Future<void> _sendProgress(String sessionId, int positionSec) async {
     try {
-      await _httpClient
+      final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/progress'),
             headers: {
@@ -429,6 +566,14 @@ class VeilModeSceneController extends ChangeNotifier {
             body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
           )
           .timeout(const Duration(seconds: 5));
+      if (res.statusCode == 404 && !_disposed && _enabled && _sessionId == sessionId) {
+        appLogger.w('[VeilModeScene] Session expired on sidecar (404); recreating');
+        unawaited(_startSession(
+          startPosition: player.currentPosition,
+          pauseDuringInit: false,
+          showInitBanner: false,
+        ));
+      }
     } catch (e) {
       appLogger.d('[VeilModeScene] Progress update failed: $e');
     }
@@ -436,7 +581,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
   Future<void> _sendSeek(String sessionId, int positionSec) async {
     try {
-      await _httpClient
+      final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/seek'),
             headers: {
@@ -446,13 +591,24 @@ class VeilModeSceneController extends ChangeNotifier {
             body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
           )
           .timeout(const Duration(seconds: 5));
+      if (res.statusCode == 404 && !_disposed && _enabled && _sessionId == sessionId) {
+        unawaited(_startSession(
+          startPosition: Duration(seconds: positionSec < 0 ? 0 : positionSec),
+          pauseDuringInit: false,
+          showInitBanner: false,
+        ));
+      }
     } catch (e) {
       appLogger.d('[VeilModeScene] Seek notification failed: $e');
     }
   }
 
   void _openSseStream(String sessionId, int generation) {
-    if (_disposed || generation != _requestGeneration) return;
+    if (_disposed || !_enabled || generation != _requestGeneration) return;
+    _sseSubscription?.cancel();
+    _sseSubscription = null;
+    _sseClient?.close();
+
     final sseClient = http.Client();
     _sseClient = sseClient;
 
@@ -466,15 +622,24 @@ class VeilModeSceneController extends ChangeNotifier {
     unawaited(() async {
       try {
         final streamed = await sseClient.send(request);
-        if (_disposed || generation != _requestGeneration) {
+        if (_disposed || !_enabled || generation != _requestGeneration) {
           sseClient.close();
           return;
         }
+        if (streamed.statusCode == 404) {
+          sseClient.close();
+          appLogger.w('[VeilModeScene] SSE returned 404; recreating session');
+          unawaited(_startSession(
+            startPosition: player.currentPosition,
+            pauseDuringInit: false,
+            showInitBanner: _isInitializing,
+          ));
+          return;
+        }
         if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+          sseClient.close();
           appLogger.w('[VeilModeScene] SSE stream error ${streamed.statusCode}');
-          if (_isInitializing) {
-            _finishInit(generation, resumePlayback: true);
-          }
+          _scheduleReconnect(sessionId, generation);
           return;
         }
 
@@ -483,7 +648,7 @@ class VeilModeSceneController extends ChangeNotifier {
         final lines = streamed.stream.transform(utf8.decoder).transform(const LineSplitter());
         _sseSubscription = lines.listen(
           (line) {
-            if (_disposed || generation != _requestGeneration) return;
+            if (_disposed || !_enabled || generation != _requestGeneration) return;
             if (line.isEmpty) {
               if (dataBuffer.isNotEmpty) {
                 final payload = dataBuffer.toString().trim();
@@ -502,24 +667,66 @@ class VeilModeSceneController extends ChangeNotifier {
             }
           },
           onError: (Object err) {
-            if (!_disposed && generation == _requestGeneration) {
+            if (!_disposed && _enabled && generation == _requestGeneration) {
               appLogger.w('[VeilModeScene] SSE stream error: $err');
+              _scheduleReconnect(sessionId, generation);
             }
           },
           onDone: () {
             appLogger.d('[VeilModeScene] SSE stream closed for session $sessionId');
+            if (!_disposed && _enabled && !_gateSkipped && generation == _requestGeneration) {
+              _scheduleReconnect(sessionId, generation);
+            }
           },
           cancelOnError: true,
         );
       } catch (e) {
-        if (!_disposed && generation == _requestGeneration) {
+        if (!_disposed && _enabled && generation == _requestGeneration) {
           appLogger.w('[VeilModeScene] SSE connection failed: $e');
-          if (_isInitializing) {
-            _finishInit(generation, resumePlayback: true);
-          }
+          _scheduleReconnect(sessionId, generation);
         }
       }
     }());
+  }
+
+  void _scheduleReconnect(String sessionId, int generation) {
+    if (_disposed || !_enabled || _gateSkipped || generation != _requestGeneration) {
+      return;
+    }
+    if (_reconnectTimer?.isActive ?? false) return;
+
+    if (_reconnectAttempts >= _maxReconnectAttempts) {
+      _reconnecting = false;
+      if (_isInitializing) {
+        _finishInit(generation, resumePlayback: true, degraded: true);
+      } else {
+        _showDegradedBanner(
+          title: 'Scene detection unavailable',
+          summary: 'Lost connection to the VeilMode sidecar.',
+        );
+      }
+      return;
+    }
+
+    final attempt = _reconnectAttempts++;
+    final delaySec = 1 << attempt; // 1s, 2s, 4s, 8s, 16s
+    if (!_isInitializing) {
+      _reconnecting = true;
+      _bannerState = VeilModeSceneBannerState(
+        kind: VeilModeSceneBannerKind.reconnecting,
+        title: 'Scene detection reconnecting…',
+        summary: 'Retrying in ${delaySec}s',
+      );
+      notifyListeners();
+    }
+
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      _reconnectTimer = null;
+      if (_disposed || !_enabled || _gateSkipped || generation != _requestGeneration) {
+        return;
+      }
+      _openSseStream(sessionId, generation);
+    });
   }
 
   void _handleSseEvent(String eventName, String rawData, int generation) {
@@ -527,6 +734,17 @@ class VeilModeSceneController extends ChangeNotifier {
     if (eventName == 'ping') return;
     final payload = _tryDecodeMap(rawData);
     if (payload == null) return;
+
+    if (eventName == 'snapshot') {
+      _reconnectAttempts = 0;
+      if (_reconnecting) {
+        _reconnecting = false;
+        if (_bannerState?.kind == VeilModeSceneBannerKind.reconnecting) {
+          _bannerState = null;
+        }
+        notifyListeners();
+      }
+    }
 
     if (eventName == 'error') {
       final msg = payload['message'] as String? ?? 'Scene detection error';
@@ -544,27 +762,33 @@ class VeilModeSceneController extends ChangeNotifier {
 
     if (payload.containsKey('ranges')) {
       _ranges = _parseRanges(payload['ranges']);
-      if (!_isInitializing) {
+      if (!_isInitializing && !_reconnecting) {
         _onPositionTick(player.currentPosition);
       }
     }
 
+    final degraded = payload['degraded'] == true;
     if (eventName == 'opening_gate_ready' ||
         (eventName == 'snapshot' && payload['openingGateReady'] == true)) {
-      _finishInit(generation, resumePlayback: true);
+      _finishInit(generation, resumePlayback: true, degraded: degraded);
     }
   }
 
   Future<void> _stopSession({required bool resumeIfPausedForInit}) async {
     ++_requestGeneration;
-    final shouldResume = resumeIfPausedForInit && _pausedForInit;
+    final shouldResume =
+        resumeIfPausedForInit && !_holdControlledExternally && _pausedForInit;
     _pausedForInit = false;
     _isInitializing = false;
+    _reconnecting = false;
+    _gateSkipped = false;
+    _reconnectAttempts = 0;
     _ranges = const [];
     _activeRangeId = null;
     _activeRange = null;
     _bannerState = null;
 
+    _completeOpeningGate();
     await _teardownActiveSession();
 
     if (shouldResume && !_disposed) {
@@ -585,6 +809,10 @@ class VeilModeSceneController extends ChangeNotifier {
     _startToInSceneTimer = null;
     _endToastTimer?.cancel();
     _endToastTimer = null;
+    _degradedToastTimer?.cancel();
+    _degradedToastTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
 
     final posSub = _positionSubscription;
     _positionSubscription = null;
@@ -604,9 +832,12 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
+  /// Uses a dedicated short-lived HTTP client so disposing the controller and
+  /// closing `_httpClient` never aborts the outgoing DELETE cleanup request (#8).
   Future<void> _sendDeleteSession(String sessionId) async {
+    final deleteClient = http.Client();
     try {
-      await _httpClient
+      await deleteClient
           .delete(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId'),
             headers: {'X-Plex-Token': plexToken},
@@ -614,6 +845,8 @@ class VeilModeSceneController extends ChangeNotifier {
           .timeout(const Duration(seconds: 5));
     } catch (e) {
       appLogger.d('[VeilModeScene] Delete session failed: $e');
+    } finally {
+      deleteClient.close();
     }
   }
 
@@ -623,6 +856,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _disposed = true;
     ++_requestGeneration;
     _pausedForInit = false;
+    _completeOpeningGate();
     unawaited(_teardownActiveSession());
     _httpClient.close();
     super.dispose();
