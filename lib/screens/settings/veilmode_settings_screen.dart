@@ -26,12 +26,16 @@ class VeilModeSettingsScreen extends StatelessWidget {
         SettingsService.famvidFilterRulesJson,
         SettingsService.famvidFilterProfile,
         SettingsService.veilModeSceneDetectionEnabled,
+        SettingsService.veilModeDevModeEnabled,
+        SettingsService.veilModeDebugHudEnabled,
+        SettingsService.veilModeBypassRiskGate,
       ],
       builder: (context) {
         final svc = SettingsService.instance;
         final exoActive = !Platform.isAndroid || svc.read(SettingsService.useExoPlayer);
         final filterEnabled = svc.read(SettingsService.famvidFilterEnabled);
         final sceneEnabled = svc.read(SettingsService.veilModeSceneDetectionEnabled);
+        final devModeEnabled = svc.read(SettingsService.veilModeDevModeEnabled);
 
         return SettingsPage(
           title: const Text('VeilMode'),
@@ -163,11 +167,39 @@ class VeilModeSettingsScreen extends StatelessWidget {
                   ),
                 ],
               ),
-            if (filterEnabled || sceneEnabled)
+            if (filterEnabled || sceneEnabled || devModeEnabled)
               SettingsGroup(
                 title: 'Connection',
                 children: [_sidecarUrlTile(context)],
               ),
+            SettingsGroup(
+              title: 'Developer',
+              children: [
+                const SettingSwitchTile(
+                  pref: SettingsService.veilModeDevModeEnabled,
+                  icon: Symbols.tune_rounded,
+                  title: 'Developer Mode',
+                  subtitle:
+                      'Unlocks Debug HUD, Bypass Risk Gate, and per-video Re-run (Bypass Cache) controls',
+                ),
+                if (devModeEnabled) ...[
+                  const SettingSwitchTile(
+                    pref: SettingsService.veilModeDebugHudEnabled,
+                    icon: Symbols.info_rounded,
+                    title: 'Show Debug HUD',
+                    subtitle:
+                        'Displays live gate, screener, reviewer, and upcoming skip diagnostics during playback',
+                  ),
+                  const SettingSwitchTile(
+                    pref: SettingsService.veilModeBypassRiskGate,
+                    icon: Symbols.visibility_rounded,
+                    title: 'Bypass Risk Gate',
+                    subtitle:
+                        'Forces visual screening even on titles the risk gate would normally skip',
+                  ),
+                ],
+              ],
+            ),
           ],
         );
       },

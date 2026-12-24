@@ -915,6 +915,11 @@ class SettingsService extends BaseSharedPreferencesService {
   /// preview indicators without automatically seeking playback.
   static const veilModeSceneDetectionEnabled = BoolPref('veilmode_scene_detection_enabled', defaultValue: false);
 
+  /// VeilMode developer/testing options (off by default).
+  static const veilModeDevModeEnabled = BoolPref('veilmode_dev_mode_enabled', defaultValue: false);
+  static const veilModeDebugHudEnabled = BoolPref('veilmode_debug_hud_enabled', defaultValue: false);
+  static const veilModeBypassRiskGate = BoolPref('veilmode_bypass_risk_gate', defaultValue: false);
+
   /// Replaced the `audio_downmix` stereo toggle: on → [AudioChannelLimit.stereo].
   static const audioChannelLimit = LegacyBoolEnumPref<AudioChannelLimit>(
     'audio_channel_limit',
@@ -1578,6 +1583,9 @@ class SettingsService extends BaseSharedPreferencesService {
     famvidSubtitleMaskMode,
     famvidPreferExternalSrt,
     veilModeSceneDetectionEnabled,
+    veilModeDevModeEnabled,
+    veilModeDebugHudEnabled,
+    veilModeBypassRiskGate,
     audioChannelLimit,
     audioDownmixNormalize,
     appLocale,

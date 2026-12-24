@@ -70,6 +70,159 @@ class VeilModeSceneBannerState {
   });
 }
 
+class VeilModeSceneDebugReview {
+  final int startMs;
+  final int endMs;
+  final String status;
+  final String sexualActivity;
+  final String nudity;
+  final bool escalated;
+  final bool fromCache;
+  final int? durationMs;
+  final String? error;
+
+  const VeilModeSceneDebugReview({
+    required this.startMs,
+    required this.endMs,
+    required this.status,
+    required this.sexualActivity,
+    required this.nudity,
+    required this.escalated,
+    required this.fromCache,
+    this.durationMs,
+    this.error,
+  });
+
+  factory VeilModeSceneDebugReview.fromJson(Map<String, dynamic> json) {
+    return VeilModeSceneDebugReview(
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      status: (json['status'] as String?) ?? 'unknown',
+      sexualActivity: (json['sexualActivity'] as String?) ?? 'uncertain',
+      nudity: (json['nudity'] as String?) ?? 'uncertain',
+      escalated: json['escalated'] == true,
+      fromCache: json['fromCache'] == true,
+      durationMs: (json['durationMs'] as num?)?.toInt(),
+      error: json['error'] as String?,
+    );
+  }
+}
+
+class VeilModeSceneDebugState {
+  final int generation;
+  final bool bypassCache;
+  final bool bypassGate;
+  final bool gateSkipped;
+  final String? gateReason;
+  final String gateRiskSummary;
+  final bool gateFromCache;
+  final bool openingGateReady;
+  final bool degraded;
+  final List<int> screenedMinutes;
+  final List<int> inFlightMinutes;
+  final int inFlightReviewsCount;
+  final int queuedReviews;
+  final int subtitleCluesCount;
+  final int cachedMinuteHits;
+  final int cachedReviewHits;
+  final List<VeilModeSceneDebugReview> reviews;
+  final List<String> recentEvents;
+
+  const VeilModeSceneDebugState({
+    required this.generation,
+    required this.bypassCache,
+    required this.bypassGate,
+    required this.gateSkipped,
+    this.gateReason,
+    required this.gateRiskSummary,
+    required this.gateFromCache,
+    required this.openingGateReady,
+    required this.degraded,
+    required this.screenedMinutes,
+    required this.inFlightMinutes,
+    required this.inFlightReviewsCount,
+    required this.queuedReviews,
+    required this.subtitleCluesCount,
+    required this.cachedMinuteHits,
+    required this.cachedReviewHits,
+    required this.reviews,
+    required this.recentEvents,
+  });
+
+  factory VeilModeSceneDebugState.fromJson(Map<String, dynamic> json) {
+    final gate = json['gate'];
+    final bypassGate = json['bypassGate'] == true;
+    final gateSkipped = json['gateSkipped'] == true;
+    String riskSummary = 'none';
+    if (bypassGate) {
+      riskSummary = 'bypassed';
+    } else if (gate is Map<String, dynamic>) {
+      final sexRisk = (gate['sexRisk'] as String?) ?? '?';
+      final nudRisk = (gate['nudityRisk'] as String?) ?? '?';
+      final conf = (gate['confidence'] as String?) ?? '?';
+      riskSummary = gateSkipped
+          ? 'skip (sex:$sexRisk nud:$nudRisk $conf)'
+          : 'scan (sex:$sexRisk nud:$nudRisk $conf)';
+    } else if (gateSkipped) {
+      riskSummary = 'skip';
+    }
+
+    final cacheHits = json['cacheHits'] is Map<String, dynamic>
+        ? json['cacheHits'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+
+    final rawScreened = json['screenedMinutes'];
+    final screenedMinutes = rawScreened is List
+        ? rawScreened.whereType<num>().map((n) => n.toInt()).toList(growable: false)
+        : const <int>[];
+
+    final rawInFlightMins = json['inFlightMinutes'];
+    final inFlightMinutes = rawInFlightMins is List
+        ? rawInFlightMins.whereType<num>().map((n) => n.toInt()).toList(growable: false)
+        : const <int>[];
+
+    final rawInFlightRevs = json['inFlightReviews'];
+    final inFlightReviewsCount = rawInFlightRevs is List ? rawInFlightRevs.length : 0;
+
+    final rawReviews = json['reviews'];
+    final reviews = rawReviews is List
+        ? rawReviews
+            .whereType<Map<String, dynamic>>()
+            .map(VeilModeSceneDebugReview.fromJson)
+            .toList(growable: false)
+        : const <VeilModeSceneDebugReview>[];
+
+    final rawEvents = json['recentEvents'];
+    final recentEvents = rawEvents is List
+        ? rawEvents
+            .whereType<Map<String, dynamic>>()
+            .map((e) => '${e['kind']}: ${e['detail']}')
+            .toList(growable: false)
+        : const <String>[];
+
+    return VeilModeSceneDebugState(
+      generation: (json['generation'] as num?)?.toInt() ?? 0,
+      bypassCache: json['bypassCache'] == true,
+      bypassGate: bypassGate,
+      gateSkipped: gateSkipped,
+      gateReason: json['gateReason'] as String?,
+      gateRiskSummary: riskSummary,
+      gateFromCache: cacheHits['gate'] == true,
+      openingGateReady: json['openingGateReady'] == true,
+      degraded: json['degraded'] == true,
+      screenedMinutes: screenedMinutes,
+      inFlightMinutes: inFlightMinutes,
+      inFlightReviewsCount: inFlightReviewsCount,
+      queuedReviews: (json['queuedReviews'] as num?)?.toInt() ?? 0,
+      subtitleCluesCount: (json['subtitleCluesCount'] as num?)?.toInt() ?? 0,
+      cachedMinuteHits: (cacheHits['minutes'] as num?)?.toInt() ?? 0,
+      cachedReviewHits: (cacheHits['reviews'] as num?)?.toInt() ?? 0,
+      reviews: reviews,
+      recentEvents: recentEvents,
+    );
+  }
+}
+
 /// Manages one playback item's connection to the VeilMode sidecar scene-detection
 /// endpoints (`/v1/scene/session`) and drives visual shadow-mode preview indicators
 /// without seeking playback.
@@ -99,6 +252,14 @@ class VeilModeSceneController extends ChangeNotifier {
   int _audioStreamIndex;
   String? _subtitleStreamId;
 
+  final bool _devModeEnabled;
+  bool _debugHudEnabled;
+  bool _bypassGate;
+  bool _activeBypassGate = false;
+  bool _activeBypassCache = false;
+  int _lastHudTickSec = -1;
+  VeilModeSceneDebugState? _debugState;
+
   bool _enabled;
   bool _isInitializing = false;
   bool _pausedForInit = false;
@@ -123,6 +284,9 @@ class VeilModeSceneController extends ChangeNotifier {
     required bool initiallyEnabled,
     int audioStreamIndex = 0,
     String? subtitleStreamId,
+    bool devModeEnabled = false,
+    bool initialDebugHudEnabled = false,
+    bool initialBypassGate = false,
     this.onError,
     http.Client? httpClient,
   })  : sidecarBaseUrl = sidecarUrl.trim().replaceAll(RegExp(r'/+$'), ''),
@@ -130,14 +294,61 @@ class VeilModeSceneController extends ChangeNotifier {
         _enabled = initiallyEnabled,
         _audioStreamIndex = audioStreamIndex < 0 ? 0 : audioStreamIndex,
         _subtitleStreamId = subtitleStreamId,
+        _devModeEnabled = devModeEnabled,
+        _debugHudEnabled = devModeEnabled && initialDebugHudEnabled,
+        _bypassGate = devModeEnabled && initialBypassGate,
         _httpClient = httpClient ?? http.Client();
 
   bool get isEnabled => _enabled;
   bool get isInitializing => _isInitializing;
   bool get isReconnecting => _reconnecting;
+  bool get devModeEnabled => _devModeEnabled;
+  bool get debugHudEnabled => _debugHudEnabled;
+  bool get bypassGate => _bypassGate;
+  bool get activeBypassGate => _activeBypassGate;
+  bool get activeBypassCache => _activeBypassCache;
+  VeilModeSceneDebugState? get debugState => _debugState;
+  int get currentPositionMs => player.currentPosition.inMilliseconds;
   bool get hasOverride => _enabled != _initiallyEnabled;
   VeilModeSceneBannerState? get bannerState => _bannerState;
   List<VeilModeSceneRange> get ranges => List<VeilModeSceneRange>.unmodifiable(_ranges);
+
+  /// Shows or hides the live Debug HUD overlay for the current video.
+  void setDebugHudEnabled(bool enabled) {
+    if (_disposed || _debugHudEnabled == enabled) return;
+    _debugHudEnabled = enabled;
+    notifyListeners();
+    if (enabled && _sessionId != null) {
+      unawaited(_fetchDebugSnapshot(_sessionId!, _requestGeneration));
+    }
+  }
+
+  /// Toggles whether the next session start/re-run bypasses the risk gate.
+  void setBypassGate(bool enabled) {
+    if (_disposed || _bypassGate == enabled) return;
+    _bypassGate = enabled;
+    notifyListeners();
+  }
+
+  /// Restarts scene detection from the current playhead bypassing all cached
+  /// gate, screening, and review results for this video only.
+  Future<void> rerunBypassingCache() async {
+    if (_disposed) return;
+    if (sidecarBaseUrl.isEmpty) {
+      onError?.call('Configure VeilMode Sidecar URL in Settings first');
+      return;
+    }
+    _holdControlledExternally = false;
+    _enabled = true;
+    _reconnectAttempts = 0;
+    notifyListeners();
+    await _startSession(
+      startPosition: player.currentPosition,
+      pauseDuringInit: true,
+      showInitBanner: true,
+      bypassCache: true,
+    );
+  }
 
   String get statusLabel {
     if (_isInitializing) return 'Initializing…';
@@ -219,6 +430,8 @@ class VeilModeSceneController extends ChangeNotifier {
     required Duration startPosition,
     required bool pauseDuringInit,
     required bool showInitBanner,
+    bool bypassCache = false,
+    bool? bypassGateOverride,
   }) async {
     final gen = ++_requestGeneration;
     await _teardownActiveSession();
@@ -240,6 +453,10 @@ class VeilModeSceneController extends ChangeNotifier {
       }
     }
 
+    final effectiveBypassGate = bypassGateOverride ?? _bypassGate;
+    _activeBypassCache = bypassCache;
+    _activeBypassGate = effectiveBypassGate;
+    _debugState = null;
     _reconnecting = false;
     _gateSkipped = false;
     _ranges = const [];
@@ -271,6 +488,9 @@ class VeilModeSceneController extends ChangeNotifier {
         'paddingSec': 0,
         'enabledCategories': ['sexual_activity', 'nudity'],
         'includeRecap': true,
+        'bypassCache': bypassCache,
+        'bypassGate': effectiveBypassGate,
+        'debug': _devModeEnabled || _debugHudEnabled,
       };
       if (_subtitleStreamId != null && _subtitleStreamId!.isNotEmpty) {
         body['subtitleStreamId'] = _subtitleStreamId;
@@ -341,6 +561,10 @@ class VeilModeSceneController extends ChangeNotifier {
 
       if (openingGateReady) {
         _finishInit(gen, resumePlayback: true, degraded: degraded);
+      }
+
+      if (_debugHudEnabled) {
+        unawaited(_fetchDebugSnapshot(sessionId, gen));
       }
 
       if (!gateSkipped) {
@@ -453,7 +677,15 @@ class VeilModeSceneController extends ChangeNotifier {
   }
 
   void _onPositionTick(Duration position) {
-    if (_disposed || !_enabled || _isInitializing || _reconnecting) return;
+    if (_disposed) return;
+    if (_debugHudEnabled) {
+      final sec = position.inSeconds;
+      if (sec != _lastHudTickSec) {
+        _lastHudTickSec = sec;
+        notifyListeners();
+      }
+    }
+    if (!_enabled || _isInitializing || _reconnecting) return;
 
     final posMs = position.inMilliseconds;
     VeilModeSceneRange? match;
@@ -572,6 +804,8 @@ class VeilModeSceneController extends ChangeNotifier {
           startPosition: player.currentPosition,
           pauseDuringInit: false,
           showInitBanner: false,
+          bypassCache: _activeBypassCache,
+          bypassGateOverride: _activeBypassGate,
         ));
       }
     } catch (e) {
@@ -596,6 +830,8 @@ class VeilModeSceneController extends ChangeNotifier {
           startPosition: Duration(seconds: positionSec < 0 ? 0 : positionSec),
           pauseDuringInit: false,
           showInitBanner: false,
+          bypassCache: _activeBypassCache,
+          bypassGateOverride: _activeBypassGate,
         ));
       }
     } catch (e) {
@@ -633,6 +869,8 @@ class VeilModeSceneController extends ChangeNotifier {
             startPosition: player.currentPosition,
             pauseDuringInit: false,
             showInitBanner: _isInitializing,
+            bypassCache: _activeBypassCache,
+            bypassGateOverride: _activeBypassGate,
           ));
           return;
         }
@@ -746,6 +984,15 @@ class VeilModeSceneController extends ChangeNotifier {
       }
     }
 
+    if (eventName == 'debug_update') {
+      final rawDebug = payload['debug'];
+      if (rawDebug is Map<String, dynamic>) {
+        _debugState = VeilModeSceneDebugState.fromJson(rawDebug);
+        notifyListeners();
+      }
+      return;
+    }
+
     if (eventName == 'error') {
       final msg = payload['message'] as String? ?? 'Scene detection error';
       appLogger.w('[VeilModeScene] Sidecar error event: $msg');
@@ -782,6 +1029,9 @@ class VeilModeSceneController extends ChangeNotifier {
     _isInitializing = false;
     _reconnecting = false;
     _gateSkipped = false;
+    _activeBypassCache = false;
+    _activeBypassGate = false;
+    _debugState = null;
     _reconnectAttempts = 0;
     _ranges = const [];
     _activeRangeId = null;
@@ -829,6 +1079,25 @@ class VeilModeSceneController extends ChangeNotifier {
     _sessionId = null;
     if (id != null && sidecarBaseUrl.isNotEmpty) {
       unawaited(_sendDeleteSession(id));
+    }
+  }
+
+  Future<void> _fetchDebugSnapshot(String sessionId, int generation) async {
+    try {
+      final res = await _httpClient
+          .get(
+            Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/debug'),
+            headers: {'X-Plex-Token': plexToken},
+          )
+          .timeout(const Duration(seconds: 5));
+      if (_disposed || generation != _requestGeneration || res.statusCode != 200) return;
+      final decoded = _tryDecodeMap(res.body);
+      if (decoded != null) {
+        _debugState = VeilModeSceneDebugState.fromJson(decoded);
+        notifyListeners();
+      }
+    } catch (e) {
+      appLogger.d('[VeilModeScene] Debug snapshot fetch failed: $e');
     }
   }
 

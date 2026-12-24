@@ -1580,30 +1580,99 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
             listenable: sceneCtrl,
             builder: (context, _) {
               final highlighted = sceneCtrl.isEnabled || sceneCtrl.isInitializing || sceneCtrl.hasOverride;
-              return FocusableListTile(
-                leading: AppIcon(
-                  Symbols.fast_forward_rounded,
-                  fill: 1,
-                  color: highlighted ? Colors.amber : t.textMuted,
-                ),
-                title: const Text('Scene Detection'),
-                subtitle: Text(
-                  'Shows skip preview indicators for this video',
-                  style: TextStyle(color: t.textMuted, fontSize: 12),
-                ),
-                trailing: Text(
-                  sceneCtrl.statusLabel,
-                  style: TextStyle(color: highlighted ? Colors.amber : t.textMuted, fontSize: 14),
-                ),
-                onTap: () {
-                  final wasEnabled = sceneCtrl.isEnabled;
-                  unawaited(sceneCtrl.setEnabled(!wasEnabled));
-                  if (!wasEnabled && mounted) {
-                    OverlaySheetController.of(context).close();
-                  } else {
-                    setState(() {});
-                  }
-                },
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FocusableListTile(
+                    leading: AppIcon(
+                      Symbols.fast_forward_rounded,
+                      fill: 1,
+                      color: highlighted ? Colors.amber : t.textMuted,
+                    ),
+                    title: const Text('Scene Detection'),
+                    subtitle: Text(
+                      'Shows skip preview indicators for this video',
+                      style: TextStyle(color: t.textMuted, fontSize: 12),
+                    ),
+                    trailing: Text(
+                      sceneCtrl.statusLabel,
+                      style: TextStyle(color: highlighted ? Colors.amber : t.textMuted, fontSize: 14),
+                    ),
+                    onTap: () {
+                      final wasEnabled = sceneCtrl.isEnabled;
+                      unawaited(sceneCtrl.setEnabled(!wasEnabled));
+                      if (!wasEnabled && mounted) {
+                        OverlaySheetController.of(context).close();
+                      } else {
+                        setState(() {});
+                      }
+                    },
+                  ),
+                  if (sceneCtrl.devModeEnabled) ...[
+                    FocusableListTile(
+                      leading: AppIcon(
+                        Symbols.info_rounded,
+                        fill: 1,
+                        color: sceneCtrl.debugHudEnabled ? Colors.cyanAccent : t.textMuted,
+                      ),
+                      title: const Text('Debug HUD'),
+                      subtitle: Text(
+                        'Show live gate, screener, and reviewer overlay',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      trailing: Text(
+                        sceneCtrl.debugHudEnabled ? 'On' : 'Off',
+                        style: TextStyle(
+                          color: sceneCtrl.debugHudEnabled ? Colors.cyanAccent : t.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        sceneCtrl.setDebugHudEnabled(!sceneCtrl.debugHudEnabled);
+                      },
+                    ),
+                    FocusableListTile(
+                      leading: AppIcon(
+                        Symbols.visibility_rounded,
+                        fill: 1,
+                        color: sceneCtrl.bypassGate ? Colors.amber : t.textMuted,
+                      ),
+                      title: const Text('Bypass Risk Gate'),
+                      subtitle: Text(
+                        'Force screening on next start or re-run',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      trailing: Text(
+                        sceneCtrl.bypassGate ? 'On' : 'Off',
+                        style: TextStyle(
+                          color: sceneCtrl.bypassGate ? Colors.amber : t.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        sceneCtrl.setBypassGate(!sceneCtrl.bypassGate);
+                      },
+                    ),
+                    FocusableListTile(
+                      leading: AppIcon(
+                        Symbols.refresh_rounded,
+                        fill: 1,
+                        color: sceneCtrl.activeBypassCache ? Colors.amber : t.textMuted,
+                      ),
+                      title: const Text('Re-run (Bypass Cache)'),
+                      subtitle: Text(
+                        'Re-analyzes from current position without cached results',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      onTap: () {
+                        unawaited(sceneCtrl.rerunBypassingCache());
+                        if (mounted) {
+                          OverlaySheetController.of(context).close();
+                        }
+                      },
+                    ),
+                  ],
+                ],
               );
             },
           ),

@@ -208,6 +208,9 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
 
     final sidecarUrl = settingsService.read(SettingsService.famvidSidecarUrl);
     final initiallyEnabled = settingsService.read(SettingsService.veilModeSceneDetectionEnabled);
+    final devModeEnabled = settingsService.read(SettingsService.veilModeDevModeEnabled);
+    final debugHudEnabled = settingsService.read(SettingsService.veilModeDebugHudEnabled);
+    final bypassRiskGate = settingsService.read(SettingsService.veilModeBypassRiskGate);
     final controller = VeilModeSceneController(
       sidecarUrl: sidecarUrl,
       plexToken: plexToken,
@@ -216,6 +219,9 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       initiallyEnabled: initiallyEnabled,
       audioStreamIndex: audioStreamIndex,
       subtitleStreamId: subtitleStreamId,
+      devModeEnabled: devModeEnabled,
+      initialDebugHudEnabled: debugHudEnabled,
+      initialBypassGate: bypassRiskGate,
       onError: (message) {
         if (mounted && !_shuttingDown) {
           showErrorSnackBar(context, message);
