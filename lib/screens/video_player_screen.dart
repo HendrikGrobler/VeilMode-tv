@@ -80,6 +80,7 @@ import '../services/track_selection_service.dart';
 import '../services/ambient_lighting_service.dart';
 import '../models/famvid_filter_rules.dart';
 import '../services/famvid_filter_service.dart';
+import '../services/veilmode_scene_service.dart';
 import '../services/video_filter_manager.dart';
 import '../services/video_volume_controller.dart';
 import '../services/pip_service.dart';
@@ -126,6 +127,7 @@ import '../widgets/overlay_sheet.dart';
 import '../widgets/video_controls/player_chrome_controller.dart';
 import '../widgets/video_controls/video_controls.dart';
 import '../widgets/video_controls/widgets/player_toast_indicator.dart';
+import '../widgets/video_controls/widgets/veilmode_scene_overlay.dart';
 import '../focus/focusable_button.dart';
 import '../focus/input_mode_tracker.dart';
 import '../focus/dpad_navigator.dart';
@@ -1031,6 +1033,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   ShaderService? _shaderService;
   AmbientLightingService? _ambientLightingService;
   FamvidFilterController? _famvidFilter;
+  VeilModeSceneController? _veilModeScene;
 
   /// Releases the Windows fullscreen-change binding (see [_onFullscreenChanged]).
   VoidCallback? _releaseFullscreenListener;
@@ -2527,6 +2530,8 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _videoFilterManager?.dispose();
     _famvidFilter?.dispose();
     _famvidFilter = null;
+    _veilModeScene?.dispose();
+    _veilModeScene = null;
     _pipInitialized = false;
     _videoFilterManager = null;
 

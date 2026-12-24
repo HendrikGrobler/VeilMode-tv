@@ -158,6 +158,41 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     unawaited(controller.start(startPosition: startPosition));
   }
 
+  void _startVeilModeSceneForItem({
+    required Player currentPlayer,
+    required SettingsService settingsService,
+    required MediaItem metadata,
+    required MediaServerClient? mediaClient,
+    required Duration startPosition,
+  }) {
+    _veilModeScene?.dispose();
+    _veilModeScene = null;
+
+    if (widget.isLive) return;
+    if (mediaClient is! PlexClient) return;
+
+    final plexToken = mediaClient.config.token;
+    if (plexToken == null || plexToken.isEmpty) return;
+
+    final sidecarUrl = settingsService.read(SettingsService.famvidSidecarUrl);
+    final initiallyEnabled = settingsService.read(SettingsService.veilModeSceneDetectionEnabled);
+    final controller = VeilModeSceneController(
+      sidecarUrl: sidecarUrl,
+      plexToken: plexToken,
+      ratingKey: metadata.id,
+      player: currentPlayer,
+      initiallyEnabled: initiallyEnabled,
+      onError: (message) {
+        if (mounted && !_shuttingDown) {
+          showErrorSnackBar(context, message);
+        }
+      },
+    );
+    _veilModeScene = controller;
+    if (mounted) _setPlayerState(() {});
+    unawaited(controller.initializeIfEnabled(startPosition: startPosition));
+  }
+
   Future<PlaybackSubtitleSelection> _resolveSubtitleSelectionForOpen({
     required MediaItem metadata,
     required PlaybackInitializationResult result,
@@ -1228,6 +1263,13 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     if (beforeTrackSetup != null && !await beforeTrackSetup()) return false;
 
     _startFamvidFilterForItem(
+      currentPlayer: currentPlayer,
+      settingsService: settingsService,
+      metadata: metadata,
+      mediaClient: mediaClient(),
+      startPosition: resumePosition() ?? Duration.zero,
+    );
+    _startVeilModeSceneForItem(
       currentPlayer: currentPlayer,
       settingsService: settingsService,
       metadata: metadata,

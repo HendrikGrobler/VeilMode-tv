@@ -841,12 +841,13 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
     return ListView(
       shrinkWrap: true,
       children: [
-        if (_state.famvidFilter != null)
+        if (_state.famvidFilter != null || _state.veilModeScene != null)
           _SettingsMenuItem(
             icon: Symbols.shield_rounded,
             title: 'VeilMode (This Video)',
-            valueText: _state.famvidFilter!.summaryLabel,
-            isHighlighted: _state.famvidFilter!.hasOverrides,
+            valueText: _veilModeSummaryText(),
+            isHighlighted:
+                (_state.famvidFilter?.hasOverrides ?? false) || (_state.veilModeScene?.hasOverride ?? false),
             onTap: () => _navigateTo(_SettingsView.veilMode),
           ),
 
@@ -1553,58 +1554,105 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
     }
   }
 
+  String _veilModeSummaryText() {
+    final filterCtrl = _state.famvidFilter;
+    final sceneCtrl = _state.veilModeScene;
+    if (filterCtrl != null && sceneCtrl != null) {
+      return 'Scene: ${sceneCtrl.statusLabel} · ${filterCtrl.summaryLabel}';
+    }
+    if (sceneCtrl != null) {
+      return 'Scene: ${sceneCtrl.statusLabel}';
+    }
+    return filterCtrl?.summaryLabel ?? '';
+  }
+
   Widget _buildVeilModeView() {
     final ctrl = _state.famvidFilter;
-    if (ctrl == null) return const SizedBox.shrink();
+    final sceneCtrl = _state.veilModeScene;
+    if (ctrl == null && sceneCtrl == null) return const SizedBox.shrink();
     final t = tokens(context);
 
     return ListView(
       shrinkWrap: true,
       children: [
-        _SettingsMenuItem(
-          icon: Symbols.shield_rounded,
-          title: 'Filter Level',
-          valueText: ctrl.filterLevelLabel,
-          isHighlighted: ctrl.filterLevel != 'global',
-          onTap: () => _navigateTo(_SettingsView.veilModeLevel),
-        ),
-        _SettingsMenuItem(
-          icon: Symbols.timer_rounded,
-          title: 'Mute Padding',
-          valueText: '${ctrl.padMs} ms',
-          onTap: () => _navigateTo(_SettingsView.veilModePadding),
-        ),
-        FocusableListTile(
-          leading: AppIcon(
-            Symbols.surround_sound_rounded,
-            fill: 1,
-            color: ctrl.centerChannelOnly ? Colors.amber : t.textMuted,
+        if (sceneCtrl != null)
+          ListenableBuilder(
+            listenable: sceneCtrl,
+            builder: (context, _) {
+              final highlighted = sceneCtrl.isEnabled || sceneCtrl.isInitializing || sceneCtrl.hasOverride;
+              return FocusableListTile(
+                leading: AppIcon(
+                  Symbols.fast_forward_rounded,
+                  fill: 1,
+                  color: highlighted ? Colors.amber : t.textMuted,
+                ),
+                title: const Text('Scene Detection'),
+                subtitle: Text(
+                  'Shows skip preview indicators for this video',
+                  style: TextStyle(color: t.textMuted, fontSize: 12),
+                ),
+                trailing: Text(
+                  sceneCtrl.statusLabel,
+                  style: TextStyle(color: highlighted ? Colors.amber : t.textMuted, fontSize: 14),
+                ),
+                onTap: () {
+                  final wasEnabled = sceneCtrl.isEnabled;
+                  unawaited(sceneCtrl.setEnabled(!wasEnabled));
+                  if (!wasEnabled && mounted) {
+                    OverlaySheetController.of(context).close();
+                  } else {
+                    setState(() {});
+                  }
+                },
+              );
+            },
           ),
-          title: const Text('Mute Channels'),
-          trailing: Text(
-            ctrl.centerChannelOnly ? 'Center Only (5.1/7.1)' : 'All Channels',
-            style: TextStyle(color: ctrl.centerChannelOnly ? Colors.amber : t.textMuted, fontSize: 14),
+        if (ctrl != null) ...[
+          _SettingsMenuItem(
+            icon: Symbols.shield_rounded,
+            title: 'Filter Level',
+            valueText: ctrl.filterLevelLabel,
+            isHighlighted: ctrl.filterLevel != 'global',
+            onTap: () => _navigateTo(_SettingsView.veilModeLevel),
           ),
-          onTap: () {
-            unawaited(ctrl.applyVideoOverrides(centerChannelOnly: !ctrl.centerChannelOnly));
-            setState(() {});
-          },
-        ),
-        _SettingsMenuItem(
-          icon: Symbols.subtitles_rounded,
-          title: 'Subtitle Masking',
-          valueText: ctrl.subtitleMaskModeLabel,
-          onTap: () => _navigateTo(_SettingsView.veilModeSubtitleMask),
-        ),
-        if (ctrl.hasOverrides)
+          _SettingsMenuItem(
+            icon: Symbols.timer_rounded,
+            title: 'Mute Padding',
+            valueText: '${ctrl.padMs} ms',
+            onTap: () => _navigateTo(_SettingsView.veilModePadding),
+          ),
           FocusableListTile(
-            leading: AppIcon(Symbols.restart_alt_rounded, fill: 1, color: t.textMuted),
-            title: const Text('Reset to Global Defaults'),
+            leading: AppIcon(
+              Symbols.surround_sound_rounded,
+              fill: 1,
+              color: ctrl.centerChannelOnly ? Colors.amber : t.textMuted,
+            ),
+            title: const Text('Mute Channels'),
+            trailing: Text(
+              ctrl.centerChannelOnly ? 'Center Only (5.1/7.1)' : 'All Channels',
+              style: TextStyle(color: ctrl.centerChannelOnly ? Colors.amber : t.textMuted, fontSize: 14),
+            ),
             onTap: () {
-              unawaited(ctrl.resetOverrides());
+              unawaited(ctrl.applyVideoOverrides(centerChannelOnly: !ctrl.centerChannelOnly));
               setState(() {});
             },
           ),
+          _SettingsMenuItem(
+            icon: Symbols.subtitles_rounded,
+            title: 'Subtitle Masking',
+            valueText: ctrl.subtitleMaskModeLabel,
+            onTap: () => _navigateTo(_SettingsView.veilModeSubtitleMask),
+          ),
+          if (ctrl.hasOverrides)
+            FocusableListTile(
+              leading: AppIcon(Symbols.restart_alt_rounded, fill: 1, color: t.textMuted),
+              title: const Text('Reset to Global Defaults'),
+              onTap: () {
+                unawaited(ctrl.resetOverrides());
+                setState(() {});
+              },
+            ),
+        ],
       ],
     );
   }
@@ -1696,7 +1744,8 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
     final sleepTimer = SleepTimerService();
     final isShaderActive = _state.shaderService != null && _state.shaderService!.currentPreset.isEnabled;
     final isZoomActive = (_zoomScale - 1.0).abs() > 0.0001;
-    final isVeilModeOverridden = _state.famvidFilter?.hasOverrides ?? false;
+    final isVeilModeOverridden =
+        (_state.famvidFilter?.hasOverrides ?? false) || (_state.veilModeScene?.hasOverride ?? false);
     final isIconActive =
         _currentView == _SettingsView.menu &&
         (sleepTimer.isActive ||

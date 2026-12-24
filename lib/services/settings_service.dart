@@ -911,6 +911,10 @@ class SettingsService extends BaseSharedPreferencesService {
   static const famvidSubtitleMaskMode = StringPref('famvid_subtitle_mask_mode', defaultValue: 'fixed');
   static const famvidPreferExternalSrt = BoolPref('famvid_prefer_external_srt', defaultValue: true);
 
+  /// VeilMode scene detection (Smart Skip) — currently displays on-screen
+  /// preview indicators without automatically seeking playback.
+  static const veilModeSceneDetectionEnabled = BoolPref('veilmode_scene_detection_enabled', defaultValue: false);
+
   /// Replaced the `audio_downmix` stereo toggle: on → [AudioChannelLimit.stereo].
   static const audioChannelLimit = LegacyBoolEnumPref<AudioChannelLimit>(
     'audio_channel_limit',
@@ -1573,6 +1577,7 @@ class SettingsService extends BaseSharedPreferencesService {
     famvidCenterChannelOnly,
     famvidSubtitleMaskMode,
     famvidPreferExternalSrt,
+    veilModeSceneDetectionEnabled,
     audioChannelLimit,
     audioDownmixNormalize,
     appLocale,

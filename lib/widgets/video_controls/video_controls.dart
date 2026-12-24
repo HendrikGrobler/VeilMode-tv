@@ -20,6 +20,7 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, PhysicalKeyboardKey, KeyEvent, KeyDownEvent, KeyUpEvent, KeyRepeatEvent, HardwareKeyboard;
 import '../../services/fullscreen_state_manager.dart';
 import '../../services/famvid_filter_service.dart';
+import '../../services/veilmode_scene_service.dart';
 import '../../services/macos_window_service.dart';
 import '../../services/pip_service.dart';
 import '../../services/playback_initialization_types.dart';
@@ -648,6 +649,9 @@ class PlexVideoControls extends StatefulWidget {
   /// Optional VeilMode controller for live per-video filter overrides
   final FamvidFilterController? famvidFilter;
 
+  /// Optional VeilMode controller for per-video scene detection preview
+  final VeilModeSceneController? veilModeScene;
+
   /// Called when shader preset changes
   final VoidCallback? onShaderChanged;
 
@@ -753,6 +757,7 @@ class PlexVideoControls extends StatefulWidget {
     required this.chromeController,
     this.shaderService,
     this.famvidFilter,
+    this.veilModeScene,
     this.onShaderChanged,
     this.thumbnailDataBuilder,
     this.isLive = false,

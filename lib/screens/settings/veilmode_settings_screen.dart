@@ -25,17 +25,26 @@ class VeilModeSettingsScreen extends StatelessWidget {
         SettingsService.famvidFilterEnabled,
         SettingsService.famvidFilterRulesJson,
         SettingsService.famvidFilterProfile,
+        SettingsService.veilModeSceneDetectionEnabled,
       ],
       builder: (context) {
         final svc = SettingsService.instance;
         final exoActive = !Platform.isAndroid || svc.read(SettingsService.useExoPlayer);
         final filterEnabled = svc.read(SettingsService.famvidFilterEnabled);
+        final sceneEnabled = svc.read(SettingsService.veilModeSceneDetectionEnabled);
 
         return SettingsPage(
           title: const Text('VeilMode'),
           children: [
             SettingsGroup(
               children: [
+                const SettingSwitchTile(
+                  pref: SettingsService.veilModeSceneDetectionEnabled,
+                  icon: Symbols.fast_forward_rounded,
+                  title: 'Scene Detection (Smart Skip)',
+                  subtitle:
+                      'Detects explicit scenes using your VeilMode sidecar (currently shows on-screen preview indicators without skipping)',
+                ),
                 if (!exoActive)
                   const SettingSwitchTile(
                     pref: SettingsService.useExoPlayer,
@@ -154,7 +163,7 @@ class VeilModeSettingsScreen extends StatelessWidget {
                   ),
                 ],
               ),
-            if (filterEnabled)
+            if (filterEnabled || sceneEnabled)
               SettingsGroup(
                 title: 'Connection',
                 children: [_sidecarUrlTile(context)],

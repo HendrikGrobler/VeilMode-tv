@@ -40,6 +40,7 @@ extension _VideoPlayerSeekingMethods on VideoPlayerScreenState {
     try {
       await currentPlayer.seek(target);
       _famvidFilter?.notifySeek(target);
+      _veilModeScene?.notifySeek(target);
     } finally {
       _nativeSeekDrain!.complete();
       _nativeSeekDrain = null;

@@ -332,6 +332,7 @@ extension _VideoPlayerBuildMethods on VideoPlayerScreenState {
                         chromeController: _chromeController,
                         shaderService: _shaderService,
                         famvidFilter: _famvidFilter,
+                        veilModeScene: _veilModeScene,
                         // ignore: no-empty-block - state update triggers rebuild to reflect shader change
                         onShaderChanged: () => _setPlayerState(() {}),
                         thumbnailDataBuilder: _scrubPreviewSource?.isAvailable == true ? _getThumbnailData : null,
@@ -374,6 +375,8 @@ extension _VideoPlayerBuildMethods on VideoPlayerScreenState {
                 onPause: _onStillWatchingPause,
                 onContinue: _onStillWatchingContinue,
               ),
+              // VeilMode scene-detection preview indicator (visible even when controls are hidden)
+              VeilModeSceneOverlay(controller: _veilModeScene),
               // Buffering indicator (also shows during initial load, but not when exiting)
               // Hidden in PiP mode
               VideoPlayerBufferingOverlay(
