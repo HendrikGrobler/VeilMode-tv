@@ -926,7 +926,6 @@ class VeilModeSceneController extends ChangeNotifier {
     _lastTickPosMs = null;
     _cancelRecapPause(resumePlayback: false);
     _skippedRangeIds.clear();
-    _lastTickPosMs = null;
     _activeRangeId = null;
     _activeRange = null;
     _startToInSceneTimer?.cancel();
@@ -973,6 +972,12 @@ class VeilModeSceneController extends ChangeNotifier {
     try {
       await player.seek(Duration(milliseconds: targetMs));
       if (_disposed || !_enabled) return;
+
+      _lastTickPosMs = targetMs;
+      final sid = _sessionId;
+      if (sid != null) {
+        unawaited(_sendProgress(sid, targetMs ~/ 1000));
+      }
 
       final recap = match.recap;
       if (wasPlaying && _pauseForRecap && recap != null && recap.isNotEmpty) {
