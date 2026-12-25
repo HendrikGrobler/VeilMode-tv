@@ -1,0 +1,84 @@
+name: VeilMode TV
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: veilmode-tv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile --no-example
+      - name: Build ARM64 APK
+        run: |
+          flutter build apk --release --target-platform android-arm64 --split-per-abi \
+            --build-number="$((10000 + GITHUB_RUN_NUMBER))" --dart-define=GIT_COMMIT="$GITHUB_SHA"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk VeilMode-TV.apk
+      - name: Sign and verify main APK
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE: ${{ secrets.VEILMODE_TV_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.VEILMODE_TV_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/veilmode.p12"
+          trap 'unlink "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias veilmode \
+            --ks-pass env:STORE_PASS --out signed.apk VeilMode-TV.apk
+          "$signer" verify --print-certs signed.apk | tee cert.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 05b2f6e177753a32fcfb0e9fe29f07a754b594fbab67006777d80a44537ecebb' cert.txt
+          mv signed.apk VeilMode-TV.apk
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: VeilMode-TV-arm64
+          path: VeilMode-TV.apk
+          if-no-files-found: error
+
+  publish:
+    needs: apk
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: VeilMode-TV-arm64
+      - name: Update rolling prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] || exit 0
+          notes="Android ARM64 build $GITHUB_RUN_NUMBER from $GITHUB_SHA"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest VeilMode-TV.apk --clobber
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true
+            gh release edit latest --notes "$notes" --prerelease
+          else
+            gh release create latest VeilMode-TV.apk --target "$GITHUB_SHA" --prerelease --title "VeilMode TV ARM64" --notes "$notes"
+          fi
