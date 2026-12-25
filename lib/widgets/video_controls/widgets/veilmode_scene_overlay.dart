@@ -25,16 +25,31 @@ class VeilModeSceneOverlay extends StatelessWidget {
       builder: (context, _) {
         final state = ctrl.bannerState;
         final showHud = ctrl.debugHudEnabled;
-        if (state == null && !showHud) return const SizedBox.shrink();
+        final scrimOpacity = ctrl.transitionScrimOpacity;
+        if (state == null && !showHud && scrimOpacity <= 0.0) {
+          return const SizedBox.shrink();
+        }
 
         return IgnorePointer(
-          child: SafeArea(
-            child: Stack(
-              children: [
-                if (state != null) _buildPreviewBanner(context, state),
-                if (showHud) _buildDebugHud(context, ctrl),
-              ],
-            ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedOpacity(
+                opacity: scrimOpacity.clamp(0.0, 1.0),
+                duration: ctrl.transitionScrimDuration,
+                curve: Curves.easeInOut,
+                child: const ColoredBox(color: Colors.black),
+              ),
+              if (state != null || showHud)
+                SafeArea(
+                  child: Stack(
+                    children: [
+                      if (state != null) _buildPreviewBanner(context, state),
+                      if (showHud) _buildDebugHud(context, ctrl),
+                    ],
+                  ),
+                ),
+            ],
           ),
         );
       },

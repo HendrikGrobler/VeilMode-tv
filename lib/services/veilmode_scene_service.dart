@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -85,6 +86,14 @@ class VeilModeSceneTickEvaluation {
     required this.warningRemainingSec,
     required this.warningTotalSec,
   }) : kind = VeilModeSceneTickActionKind.warnUpcoming;
+}
+
+/// Ensures every skip presents a plain, non-graphic bridge line even when the
+/// reviewer returned no plot-loss summary.
+String resolveSceneRecapText(String? recap, String category) {
+  final trimmed = recap?.trim() ?? '';
+  if (trimmed.isNotEmpty) return trimmed;
+  return category == 'nudity' ? 'Brief nudity skipped.' : 'Intimate scene skipped.';
 }
 
 /// Returns the ceiling countdown seconds until [targetMs] from [posMs],
@@ -363,6 +372,10 @@ class VeilModeSceneController extends ChangeNotifier {
   int _recapPauseTotalSec = 0;
   VeilModeSceneRange? _recapPauseRange;
   DateTime? _recapPauseStartedAt;
+  double _transitionScrimOpacity = 0.0;
+  Duration _transitionScrimDuration = Duration.zero;
+  double? _preFadeVolume;
+  int _transitionToken = 0;
   final Set<String> _skippedRangeIds = <String>{};
 
   final bool _devModeEnabled;
@@ -444,6 +457,8 @@ class VeilModeSceneController extends ChangeNotifier {
   int get currentPositionMs => _lastTickPosMs ?? player.currentPosition.inMilliseconds;
   bool get hasOverride => _enabled != _initiallyEnabled;
   VeilModeSceneBannerState? get bannerState => _bannerState;
+  double get transitionScrimOpacity => _transitionScrimOpacity;
+  Duration get transitionScrimDuration => _transitionScrimDuration;
   List<VeilModeSceneRange> get ranges => List<VeilModeSceneRange>.unmodifiable(_ranges);
 
   /// Estimates comfortable couch reading time (in seconds) for a skip recap.
@@ -456,9 +471,10 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_disposed || _autoSkipEnabled == enabled) return;
     _autoSkipEnabled = enabled;
     if (!enabled) {
+      _restoreTransitionImmediate();
       _cancelRecapPause(resumePlayback: false);
       _skippedRangeIds.clear();
-    _lastTickPosMs = null;
+      _lastTickPosMs = null;
     } else {
       _activeRangeId = null;
       _activeRange = null;
@@ -893,6 +909,67 @@ class VeilModeSceneController extends ChangeNotifier {
     _cancelRecapPause(resumePlayback: false);
   }
 
+  void _setScrim(double opacity, Duration duration) {
+    if (_disposed) return;
+    _transitionScrimOpacity = opacity.clamp(0.0, 1.0);
+    _transitionScrimDuration = duration;
+    notifyListeners();
+  }
+
+  Future<void> _rampAudioVolume({
+    required double from,
+    required double to,
+    required Duration duration,
+    required int token,
+  }) async {
+    const steps = 6;
+    final stepMs = math.max(10, duration.inMilliseconds ~/ steps);
+    for (var i = 1; i <= steps; i++) {
+      if (_disposed || token != _transitionToken) return;
+      final t = i / steps;
+      final v = (from + (to - from) * t).clamp(0.0, 100.0);
+      try {
+        await player.setVolume(v);
+      } catch (e) {
+        appLogger.d('[VeilModeScene] Volume fade failed: $e');
+        return;
+      }
+      if (i < steps) {
+        await Future<void>.delayed(Duration(milliseconds: stepMs));
+      }
+    }
+  }
+
+  void _restoreTransitionImmediate() {
+    _transitionToken += 1;
+    _transitionScrimOpacity = 0.0;
+    _transitionScrimDuration = Duration.zero;
+    final saved = _preFadeVolume;
+    _preFadeVolume = null;
+    if (saved != null) {
+      unawaited(player.setVolume(saved).catchError((Object e) {
+        appLogger.d('[VeilModeScene] Immediate volume restore failed: $e');
+      }));
+    }
+  }
+
+  Future<void> _fadeOutFromRecap(int token) async {
+    final targetVol = _preFadeVolume;
+    _preFadeVolume = null;
+    _setScrim(0.0, const Duration(milliseconds: 420));
+    final futures = <Future<void>>[
+      Future<void>.delayed(const Duration(milliseconds: 420)),
+      if (targetVol != null)
+        _rampAudioVolume(
+          from: 0.0,
+          to: targetVol,
+          duration: const Duration(milliseconds: 400),
+          token: token,
+        ),
+    ];
+    await Future.wait(futures);
+  }
+
   void _cancelRecapPause({required bool resumePlayback}) {
     _recapPauseTimer?.cancel();
     _recapPauseTimer = null;
@@ -912,6 +989,11 @@ class VeilModeSceneController extends ChangeNotifier {
           appLogger.d('[VeilModeScene] Resume after recap pause failed: $e');
         }));
       }
+      if (!_disposed && _transitionScrimOpacity > 0.0) {
+        unawaited(_fadeOutFromRecap(++_transitionToken));
+      } else if (!_disposed && _preFadeVolume != null) {
+        _restoreTransitionImmediate();
+      }
       if (!_disposed && _enabled) {
         _onPositionTick(player.currentPosition);
       }
@@ -924,6 +1006,7 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_skipInProgress) return;
 
     _lastTickPosMs = null;
+    _restoreTransitionImmediate();
     _cancelRecapPause(resumePlayback: false);
     _skippedRangeIds.clear();
     _activeRangeId = null;
@@ -960,6 +1043,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _degradedToastTimer?.cancel();
     _degradedToastTimer = null;
 
+    final token = ++_transitionToken;
     final wasPlaying = player.state.playing;
     final durMs = player.state.duration.inMilliseconds;
     final targetMs = durMs > 0
@@ -968,20 +1052,58 @@ class VeilModeSceneController extends ChangeNotifier {
     final skipLenSec = ((match.endMs - match.startMs) / 1000).round().clamp(1, 36000);
     final spanLabel = '${formatSceneMs(match.startMs)} → ${formatSceneMs(match.endMs)} · ${skipLenSec}s';
     final catLabel = _categoryLabel(match.category);
+    final effectiveRecap = resolveSceneRecapText(match.recap, match.category);
 
+    if (_bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
+      _bannerState = null;
+    }
+
+    var enteredRecapPause = false;
     try {
+      // Phase 1: Fade video to black and ramp audio down before seeking.
+      if (wasPlaying) {
+        final origVol = _preFadeVolume ?? player.state.volume;
+        _preFadeVolume = origVol;
+        _setScrim(1.0, const Duration(milliseconds: 420));
+        await Future.wait([
+          Future<void>.delayed(const Duration(milliseconds: 420)),
+          _rampAudioVolume(
+            from: origVol,
+            to: 0.0,
+            duration: const Duration(milliseconds: 390),
+            token: token,
+          ),
+        ]);
+      } else {
+        _setScrim(1.0, const Duration(milliseconds: 220));
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+      }
+      if (_disposed || !_enabled || token != _transitionToken) {
+        if (token == _transitionToken) _restoreTransitionImmediate();
+        return;
+      }
+
+      // Phase 2: Seek while hidden behind black & muted.
       await player.seek(Duration(milliseconds: targetMs));
-      if (_disposed || !_enabled) return;
+      if (_disposed || !_enabled || token != _transitionToken) {
+        if (token == _transitionToken) _restoreTransitionImmediate();
+        return;
+      }
 
       _lastTickPosMs = targetMs;
       final sid = _sessionId;
       if (sid != null) {
         unawaited(_sendProgress(sid, targetMs ~/ 1000));
       }
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      if (_disposed || !_enabled || token != _transitionToken) {
+        if (token == _transitionToken) _restoreTransitionImmediate();
+        return;
+      }
 
-      final recap = match.recap;
-      if (wasPlaying && _pauseForRecap && recap != null && recap.isNotEmpty) {
-        final totalSec = computeRecapPauseSeconds(recap);
+      // Phase 3A: Pause on a dark backdrop with a guaranteed plain bridge recap.
+      if (wasPlaying && _pauseForRecap) {
+        final totalSec = computeRecapPauseSeconds(effectiveRecap);
         _recapPauseActive = true;
         _recapPauseRange = match;
         _recapPauseTotalSec = totalSec;
@@ -993,12 +1115,17 @@ class VeilModeSceneController extends ChangeNotifier {
         } catch (e) {
           appLogger.d('[VeilModeScene] Pause for recap failed: $e');
         }
-        if (_disposed || !_enabled || !_recapPauseActive) return;
+        if (_disposed || !_enabled || !_recapPauseActive || token != _transitionToken) {
+          if (token == _transitionToken) _restoreTransitionImmediate();
+          return;
+        }
 
+        enteredRecapPause = true;
+        _setScrim(0.86, const Duration(milliseconds: 240));
         _bannerState = VeilModeSceneBannerState(
           kind: VeilModeSceneBannerKind.recapPause,
           title: 'Scene skipped',
-          summary: recap,
+          summary: effectiveRecap,
           timeSpanLabel: spanLabel,
           categoryLabel: catLabel,
           countdownRemainingSec: _recapPauseRemainingSec,
@@ -1022,7 +1149,7 @@ class VeilModeSceneController extends ChangeNotifier {
           _bannerState = VeilModeSceneBannerState(
             kind: VeilModeSceneBannerKind.recapPause,
             title: 'Scene skipped',
-            summary: r.recap,
+            summary: resolveSceneRecapText(r.recap, match.category),
             timeSpanLabel: spanLabel,
             categoryLabel: catLabel,
             countdownRemainingSec: _recapPauseRemainingSec,
@@ -1031,17 +1158,17 @@ class VeilModeSceneController extends ChangeNotifier {
           notifyListeners();
         });
       } else {
-        final toastSec = (recap != null && recap.isNotEmpty)
-            ? computeRecapPauseSeconds(recap)
-            : 4;
+        // Phase 3B: No recap pause — fade smoothly back in with a brief toast.
+        final toastSec = computeRecapPauseSeconds(effectiveRecap);
         _bannerState = VeilModeSceneBannerState(
           kind: VeilModeSceneBannerKind.skippedToast,
           title: 'Scene skipped',
-          summary: recap,
+          summary: effectiveRecap,
           timeSpanLabel: spanLabel,
           categoryLabel: catLabel,
         );
         notifyListeners();
+        await _fadeOutFromRecap(token);
 
         _endToastTimer?.cancel();
         _endToastTimer = Timer(Duration(seconds: toastSec), () {
@@ -1051,6 +1178,11 @@ class VeilModeSceneController extends ChangeNotifier {
             notifyListeners();
           }
         });
+      }
+    } catch (e) {
+      appLogger.w('[VeilModeScene] Auto-skip failed: $e');
+      if (!enteredRecapPause && token == _transitionToken) {
+        _restoreTransitionImmediate();
       }
     } finally {
       _skipInProgress = false;
@@ -1075,11 +1207,12 @@ class VeilModeSceneController extends ChangeNotifier {
         if (r.rangeId == _recapPauseRange!.rangeId && r.recap != _recapPauseRange!.recap) {
           _recapPauseRange = r;
           final cur = _bannerState;
-          if (cur != null && cur.kind == VeilModeSceneBannerKind.recapPause) {
+          final updated = r.recap?.trim() ?? '';
+          if (cur != null && cur.kind == VeilModeSceneBannerKind.recapPause && updated.isNotEmpty) {
             _bannerState = VeilModeSceneBannerState(
               kind: cur.kind,
               title: cur.title,
-              summary: r.recap,
+              summary: updated,
               timeSpanLabel: cur.timeSpanLabel,
               categoryLabel: cur.categoryLabel,
               countdownRemainingSec: cur.countdownRemainingSec,
@@ -1530,6 +1663,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _recapPauseStartedAt = null;
     _skippedRangeIds.clear();
     _lastTickPosMs = null;
+    _restoreTransitionImmediate();
 
     final posSub = _positionSubscription;
     _positionSubscription = null;
@@ -1596,6 +1730,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _disposed = true;
     ++_requestGeneration;
     _pausedForInit = false;
+    _restoreTransitionImmediate();
     _completeOpeningGate();
     unawaited(_teardownActiveSession());
     _httpClient.close();

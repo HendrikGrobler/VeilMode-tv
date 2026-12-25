@@ -352,5 +352,14 @@ void main() {
       expect(at1725.kind, VeilModeSceneTickActionKind.enterRange);
       expect(at1725.range?.rangeId, 'reacher-pad');
     });
+
+    test('resolveSceneRecapText always returns a plain bridge line when empty', () {
+      expect(resolveSceneRecapText('Akemi and Takayoshi are intimate.', 'sexual_activity'),
+          'Akemi and Takayoshi are intimate.');
+      expect(resolveSceneRecapText('  ', 'sexual_activity'), 'Intimate scene skipped.');
+      expect(resolveSceneRecapText(null, 'sexual_activity'), 'Intimate scene skipped.');
+      expect(resolveSceneRecapText('', 'nudity'), 'Brief nudity skipped.');
+      expect(resolveSceneRecapText(null, 'nudity'), 'Brief nudity skipped.');
+    });
   });
 }
