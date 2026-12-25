@@ -44,21 +44,35 @@ class VeilModeSceneOverlay extends StatelessWidget {
   Widget _buildPreviewBanner(BuildContext context, VeilModeSceneBannerState state) {
     final accent = switch (state.kind) {
       VeilModeSceneBannerKind.initializing => Colors.amber,
+      VeilModeSceneBannerKind.skipIncoming => Colors.amberAccent,
       VeilModeSceneBannerKind.reconnecting => Colors.amber,
       VeilModeSceneBannerKind.skipStart => Colors.deepOrangeAccent,
       VeilModeSceneBannerKind.inScene => Colors.amber,
       VeilModeSceneBannerKind.skipEnd => Colors.greenAccent,
+      VeilModeSceneBannerKind.skippedToast => Colors.tealAccent,
+      VeilModeSceneBannerKind.recapPause => Colors.tealAccent,
       VeilModeSceneBannerKind.degraded => Colors.orangeAccent,
     };
 
     final icon = switch (state.kind) {
       VeilModeSceneBannerKind.initializing => Symbols.hourglass_top_rounded,
+      VeilModeSceneBannerKind.skipIncoming => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.reconnecting => Symbols.sync_rounded,
       VeilModeSceneBannerKind.skipStart => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.inScene => Symbols.warning_rounded,
       VeilModeSceneBannerKind.skipEnd => Symbols.check_circle_rounded,
+      VeilModeSceneBannerKind.skippedToast => Symbols.fast_forward_rounded,
+      VeilModeSceneBannerKind.recapPause => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.degraded => Symbols.error_outline_rounded,
     };
+
+    if (state.kind == VeilModeSceneBannerKind.skipIncoming) {
+      return _buildIncomingWarningPill(context, state);
+    }
+
+    if (state.kind == VeilModeSceneBannerKind.recapPause) {
+      return _buildRecapPauseCard(context, state, accent, icon);
+    }
 
     final maxWidth = math.min(560.0, MediaQuery.sizeOf(context).width * 0.88);
     final summary = state.summary;
@@ -143,6 +157,161 @@ class VeilModeSceneOverlay extends StatelessWidget {
                       ),
                     ),
                   ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildIncomingWarningPill(
+    BuildContext context,
+    VeilModeSceneBannerState state,
+  ) {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 16, left: 16, right: 16),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.62),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14), width: 0.8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            child: Text(
+              state.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.92),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 0.1,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecapPauseCard(
+    BuildContext context,
+    VeilModeSceneBannerState state,
+    Color accent,
+    IconData icon,
+  ) {
+    final maxWidth = math.min(640.0, MediaQuery.sizeOf(context).width * 0.86);
+    final remaining = state.countdownRemainingSec ?? 0;
+    final total = math.max(1, state.countdownTotalSec ?? 1);
+    final progress = (remaining / total).clamp(0.0, 1.0);
+    final span = state.timeSpanLabel;
+    final cat = state.categoryLabel;
+    final summary = state.summary ?? '';
+
+    return Align(
+      alignment: Alignment.center,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: accent.withValues(alpha: 0.65), width: 1.4),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      AppIcon(icon, fill: 1, color: accent, size: 24),
+                      const SizedBox(width: 10),
+                      Text(
+                        state.title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (cat != null && cat.isNotEmpty) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            cat,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      if (span != null && span.isNotEmpty)
+                        Text(
+                          span,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.72),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (summary.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      summary,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        height: 1.38,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 4,
+                      backgroundColor: Colors.white.withValues(alpha: 0.16),
+                      valueColor: AlwaysStoppedAnimation<Color>(accent),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Resuming in ${remaining}s · Press Play to resume now',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.68),
+                      fontSize: 13,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -327,7 +496,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
         return 'In flagged range now (${formatSceneMs(r.startMs)}→${formatSceneMs(r.endMs)})';
       }
       if (r.startMs > posMs) {
-        final inSec = (r.startMs - posMs) ~/ 1000;
+        final inSec = computeSceneCountdownSec(r.startMs, posMs);
         return 'Next X: ${formatSceneMs(r.startMs)}→${formatSceneMs(r.endMs)} (in ${inSec}s)';
       }
     }

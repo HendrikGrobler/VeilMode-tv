@@ -1591,7 +1591,9 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
                     ),
                     title: const Text('Scene Detection'),
                     subtitle: Text(
-                      'Shows skip preview indicators for this video',
+                      sceneCtrl.autoSkipEnabled
+                          ? 'Auto-skips flagged scenes for this video'
+                          : 'Shows skip preview indicators for this video',
                       style: TextStyle(color: t.textMuted, fontSize: 12),
                     ),
                     trailing: Text(
@@ -1608,6 +1610,102 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
                       }
                     },
                   ),
+                  if (sceneCtrl.isEnabled) ...[
+                    FocusableListTile(
+                      leading: AppIcon(
+                        Symbols.skip_next_rounded,
+                        fill: 1,
+                        color: sceneCtrl.autoSkipEnabled ? Colors.tealAccent : t.textMuted,
+                      ),
+                      title: const Text('Auto-Skip'),
+                      subtitle: Text(
+                        sceneCtrl.autoSkipEnabled
+                            ? 'Automatically jumps past flagged scenes'
+                            : 'Preview banners only (no skipping)',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      trailing: Text(
+                        sceneCtrl.autoSkipEnabled ? 'On' : 'Preview',
+                        style: TextStyle(
+                          color: sceneCtrl.autoSkipEnabled ? Colors.tealAccent : t.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        sceneCtrl.setAutoSkipEnabled(!sceneCtrl.autoSkipEnabled);
+                      },
+                    ),
+                    if (sceneCtrl.autoSkipEnabled)
+                      FocusableListTile(
+                        leading: AppIcon(
+                          Symbols.pause_circle_rounded,
+                          fill: 1,
+                          color: sceneCtrl.pauseForRecap ? Colors.tealAccent : t.textMuted,
+                        ),
+                        title: const Text('Pause for Recap'),
+                        subtitle: Text(
+                          'Briefly pauses after skip to display the recap',
+                          style: TextStyle(color: t.textMuted, fontSize: 12),
+                        ),
+                        trailing: Text(
+                          sceneCtrl.pauseForRecap ? 'On' : 'Off',
+                          style: TextStyle(
+                            color: sceneCtrl.pauseForRecap ? Colors.tealAccent : t.textMuted,
+                            fontSize: 14,
+                          ),
+                        ),
+                        onTap: () {
+                          sceneCtrl.setPauseForRecap(!sceneCtrl.pauseForRecap);
+                        },
+                      ),
+                    FocusableListTile(
+                      leading: AppIcon(
+                        Symbols.merge_rounded,
+                        fill: 1,
+                        color: sceneCtrl.bridgeGapSec > 0 ? Colors.amber : t.textMuted,
+                      ),
+                      title: const Text('Bridge Gap'),
+                      subtitle: Text(
+                        'Merge nearby scenes (tap to cycle 0/5/10/15/20s)',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      trailing: Text(
+                        sceneCtrl.bridgeGapSec == 0 ? 'Off' : '${sceneCtrl.bridgeGapSec}s',
+                        style: TextStyle(
+                          color: sceneCtrl.bridgeGapSec > 0 ? Colors.amber : t.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        const steps = [0, 5, 10, 15, 20];
+                        final curIdx = steps.indexOf(sceneCtrl.bridgeGapSec);
+                        final next = curIdx == -1 ? 10 : steps[(curIdx + 1) % steps.length];
+                        unawaited(sceneCtrl.setBridgeGapSec(next));
+                      },
+                    ),
+                    FocusableListTile(
+                      leading: AppIcon(
+                        Symbols.link_rounded,
+                        fill: 1,
+                        color: sceneCtrl.includeConnectedK ? Colors.amber : t.textMuted,
+                      ),
+                      title: const Text('Lead-in / Aftermath (K)'),
+                      subtitle: Text(
+                        'Absorb connected K intimacy windows around X scenes',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      trailing: Text(
+                        sceneCtrl.includeConnectedK ? 'On' : 'Off',
+                        style: TextStyle(
+                          color: sceneCtrl.includeConnectedK ? Colors.amber : t.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        unawaited(sceneCtrl.setIncludeConnectedK(!sceneCtrl.includeConnectedK));
+                      },
+                    ),
+                  ],
                   if (sceneCtrl.devModeEnabled) ...[
                     FocusableListTile(
                       leading: AppIcon(

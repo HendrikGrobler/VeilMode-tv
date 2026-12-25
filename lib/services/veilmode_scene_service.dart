@@ -47,11 +47,105 @@ class VeilModeSceneRange {
 
 enum VeilModeSceneBannerKind {
   initializing,
+  skipIncoming,
   skipStart,
   inScene,
   skipEnd,
+  skippedToast,
+  recapPause,
   reconnecting,
   degraded,
+}
+
+enum VeilModeSceneTickActionKind {
+  none,
+  enterRange,
+  warnUpcoming,
+}
+
+class VeilModeSceneTickEvaluation {
+  final VeilModeSceneTickActionKind kind;
+  final VeilModeSceneRange? range;
+  final int? warningRemainingSec;
+  final int? warningTotalSec;
+
+  const VeilModeSceneTickEvaluation.none()
+      : kind = VeilModeSceneTickActionKind.none,
+        range = null,
+        warningRemainingSec = null,
+        warningTotalSec = null;
+
+  const VeilModeSceneTickEvaluation.enterRange(this.range)
+      : kind = VeilModeSceneTickActionKind.enterRange,
+        warningRemainingSec = null,
+        warningTotalSec = null;
+
+  const VeilModeSceneTickEvaluation.warnUpcoming(
+    this.range, {
+    required this.warningRemainingSec,
+    required this.warningTotalSec,
+  }) : kind = VeilModeSceneTickActionKind.warnUpcoming;
+}
+
+/// Returns the ceiling countdown seconds until [targetMs] from [posMs],
+/// shared by the incoming skip warning and the Debug HUD so both always match.
+int computeSceneCountdownSec(int targetMs, int posMs) {
+  final remainingMs = targetMs - posMs;
+  if (remainingMs <= 0) return 0;
+  return ((remainingMs + 999) ~/ 1000).clamp(1, 36000);
+}
+
+/// Pure, deterministic timing evaluator shared by playback ticks and unit tests.
+/// Handles:
+/// - Suppressing upcoming warnings while paused on a recap card
+/// - Ignoring already-skipped ranges when auto-skip is enabled
+/// - Clamping opening-scene warnings (e.g. scene at 0:02 with 3s lead -> 2s/2s)
+/// - Live range expansion backward (warning -> immediate enter) or forward/removal (warning -> none)
+VeilModeSceneTickEvaluation evaluateScenePosition({
+  required List<VeilModeSceneRange> ranges,
+  required int posMs,
+  required int leadWarningSec,
+  required bool autoSkipEnabled,
+  required Set<String> skippedRangeIds,
+  required bool recapPauseActive,
+}) {
+  if (recapPauseActive) return const VeilModeSceneTickEvaluation.none();
+
+  for (final r in ranges) {
+    if (posMs >= r.startMs && posMs < r.endMs) {
+      if (autoSkipEnabled && skippedRangeIds.contains(r.rangeId)) {
+        continue;
+      }
+      return VeilModeSceneTickEvaluation.enterRange(r);
+    }
+  }
+
+  if (leadWarningSec > 0) {
+    final leadMs = leadWarningSec * 1000;
+    VeilModeSceneRange? nearest;
+    for (final r in ranges) {
+      if (posMs >= r.startMs) continue;
+      if (autoSkipEnabled && skippedRangeIds.contains(r.rangeId)) continue;
+      if (r.startMs - posMs <= leadMs) {
+        if (nearest == null || r.startMs < nearest.startMs) {
+          nearest = r;
+        }
+      }
+    }
+    if (nearest != null) {
+      final remainingSec = computeSceneCountdownSec(nearest.startMs, posMs).clamp(1, leadWarningSec);
+      final totalSec = nearest.startMs < leadMs
+          ? computeSceneCountdownSec(nearest.startMs, 0).clamp(1, leadWarningSec)
+          : leadWarningSec;
+      return VeilModeSceneTickEvaluation.warnUpcoming(
+        nearest,
+        warningRemainingSec: remainingSec,
+        warningTotalSec: totalSec,
+      );
+    }
+  }
+
+  return const VeilModeSceneTickEvaluation.none();
 }
 
 class VeilModeSceneBannerState {
@@ -60,6 +154,8 @@ class VeilModeSceneBannerState {
   final String? summary;
   final String? timeSpanLabel;
   final String? categoryLabel;
+  final int? countdownRemainingSec;
+  final int? countdownTotalSec;
 
   const VeilModeSceneBannerState({
     required this.kind,
@@ -67,6 +163,8 @@ class VeilModeSceneBannerState {
     this.summary,
     this.timeSpanLabel,
     this.categoryLabel,
+    this.countdownRemainingSec,
+    this.countdownTotalSec,
   });
 }
 
@@ -240,6 +338,7 @@ class VeilModeSceneController extends ChangeNotifier {
   http.Client? _sseClient;
   StreamSubscription<String>? _sseSubscription;
   StreamSubscription<Duration>? _positionSubscription;
+  StreamSubscription<bool>? _playingSubscription;
   Timer? _progressTimer;
   Timer? _seekDebounceTimer;
   Timer? _initTimeoutTimer;
@@ -247,10 +346,24 @@ class VeilModeSceneController extends ChangeNotifier {
   Timer? _endToastTimer;
   Timer? _degradedToastTimer;
   Timer? _reconnectTimer;
+  Timer? _recapPauseTimer;
   Completer<void>? _openingGateCompleter;
 
   int _audioStreamIndex;
   String? _subtitleStreamId;
+
+  bool _autoSkipEnabled;
+  bool _pauseForRecap;
+  int _bridgeGapSec;
+  bool _includeConnectedK;
+  final int _leadWarningSec;
+  bool _skipInProgress = false;
+  bool _recapPauseActive = false;
+  int _recapPauseRemainingSec = 0;
+  int _recapPauseTotalSec = 0;
+  VeilModeSceneRange? _recapPauseRange;
+  DateTime? _recapPauseStartedAt;
+  final Set<String> _skippedRangeIds = <String>{};
 
   final bool _devModeEnabled;
   bool _debugHudEnabled;
@@ -258,6 +371,8 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _activeBypassGate = false;
   bool _activeBypassCache = false;
   int _lastHudTickSec = -1;
+  int _paddingSec;
+  int? _lastTickPosMs;
   VeilModeSceneDebugState? _debugState;
 
   bool _enabled;
@@ -284,6 +399,12 @@ class VeilModeSceneController extends ChangeNotifier {
     required bool initiallyEnabled,
     int audioStreamIndex = 0,
     String? subtitleStreamId,
+    bool initialAutoSkipEnabled = false,
+    bool initialPauseForRecap = true,
+    int initialBridgeGapSec = 10,
+    bool initialIncludeConnectedK = true,
+    int initialLeadWarningSec = 3,
+    int initialPaddingSec = 2,
     bool devModeEnabled = false,
     bool initialDebugHudEnabled = false,
     bool initialBypassGate = false,
@@ -294,6 +415,12 @@ class VeilModeSceneController extends ChangeNotifier {
         _enabled = initiallyEnabled,
         _audioStreamIndex = audioStreamIndex < 0 ? 0 : audioStreamIndex,
         _subtitleStreamId = subtitleStreamId,
+        _autoSkipEnabled = initialAutoSkipEnabled,
+        _pauseForRecap = initialPauseForRecap,
+        _bridgeGapSec = initialBridgeGapSec < 0 ? 0 : initialBridgeGapSec,
+        _includeConnectedK = initialIncludeConnectedK,
+        _leadWarningSec = initialLeadWarningSec < 0 ? 0 : initialLeadWarningSec,
+        _paddingSec = initialPaddingSec.clamp(0, 30),
         _devModeEnabled = devModeEnabled,
         _debugHudEnabled = devModeEnabled && initialDebugHudEnabled,
         _bypassGate = devModeEnabled && initialBypassGate,
@@ -302,16 +429,115 @@ class VeilModeSceneController extends ChangeNotifier {
   bool get isEnabled => _enabled;
   bool get isInitializing => _isInitializing;
   bool get isReconnecting => _reconnecting;
+  bool get autoSkipEnabled => _autoSkipEnabled;
+  bool get pauseForRecap => _pauseForRecap;
+  int get bridgeGapSec => _bridgeGapSec;
+  bool get includeConnectedK => _includeConnectedK;
+  int get leadWarningSec => _leadWarningSec;
+  int get paddingSec => _paddingSec;
   bool get devModeEnabled => _devModeEnabled;
   bool get debugHudEnabled => _debugHudEnabled;
   bool get bypassGate => _bypassGate;
   bool get activeBypassGate => _activeBypassGate;
   bool get activeBypassCache => _activeBypassCache;
   VeilModeSceneDebugState? get debugState => _debugState;
-  int get currentPositionMs => player.currentPosition.inMilliseconds;
+  int get currentPositionMs => _lastTickPosMs ?? player.currentPosition.inMilliseconds;
   bool get hasOverride => _enabled != _initiallyEnabled;
   VeilModeSceneBannerState? get bannerState => _bannerState;
   List<VeilModeSceneRange> get ranges => List<VeilModeSceneRange>.unmodifiable(_ranges);
+
+  /// Estimates comfortable couch reading time (in seconds) for a skip recap.
+  static int computeRecapPauseSeconds(String summary) {
+    final words = summary.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
+    return (1.8 + words / 3.2).round().clamp(4, 10);
+  }
+
+  void setAutoSkipEnabled(bool enabled) {
+    if (_disposed || _autoSkipEnabled == enabled) return;
+    _autoSkipEnabled = enabled;
+    if (!enabled) {
+      _cancelRecapPause(resumePlayback: false);
+      _skippedRangeIds.clear();
+    _lastTickPosMs = null;
+    } else {
+      _activeRangeId = null;
+      _activeRange = null;
+      _startToInSceneTimer?.cancel();
+      _startToInSceneTimer = null;
+    }
+    notifyListeners();
+  }
+
+  void setPauseForRecap(bool enabled) {
+    if (_disposed || _pauseForRecap == enabled) return;
+    _pauseForRecap = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setPaddingSec(int seconds) async {
+    final clamped = seconds.clamp(0, 30);
+    if (_disposed || _paddingSec == clamped) return;
+    _paddingSec = clamped;
+    _skippedRangeIds.clear();
+    notifyListeners();
+    final id = _sessionId;
+    if (id != null && _enabled) {
+      await _patchSettings(id, _requestGeneration, {'paddingSec': clamped});
+    }
+  }
+
+  Future<void> setBridgeGapSec(int seconds) async {
+    final clamped = seconds.clamp(0, 60);
+    if (_disposed || _bridgeGapSec == clamped) return;
+    _bridgeGapSec = clamped;
+    _skippedRangeIds.clear();
+    _lastTickPosMs = null;
+    notifyListeners();
+    final id = _sessionId;
+    if (id != null && _enabled) {
+      await _patchSettings(id, _requestGeneration, {'bridgeGapSec': clamped});
+    }
+  }
+
+  Future<void> setIncludeConnectedK(bool enabled) async {
+    if (_disposed || _includeConnectedK == enabled) return;
+    _includeConnectedK = enabled;
+    _skippedRangeIds.clear();
+    _lastTickPosMs = null;
+    notifyListeners();
+    final id = _sessionId;
+    if (id != null && _enabled) {
+      await _patchSettings(id, _requestGeneration, {'includeConnectedK': enabled});
+    }
+  }
+
+  Future<void> _patchSettings(String sessionId, int generation, Map<String, Object?> patch) async {
+    try {
+      final res = await _httpClient
+          .patch(
+            Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/settings'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Plex-Token': plexToken,
+            },
+            body: jsonEncode(patch),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (_disposed || generation != _requestGeneration) return;
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = _tryDecodeMap(res.body);
+        if (decoded != null && decoded.containsKey('ranges')) {
+          _ranges = _parseRanges(decoded['ranges']);
+          if (!_isInitializing && !_reconnecting) {
+            _onPositionTick(player.currentPosition);
+          }
+          notifyListeners();
+        }
+      }
+    } catch (e) {
+      appLogger.d('[VeilModeScene] Settings patch failed: $e');
+    }
+  }
 
   /// Shows or hides the live Debug HUD overlay for the current video.
   void setDebugHudEnabled(bool enabled) {
@@ -485,9 +711,11 @@ class VeilModeSceneController extends ChangeNotifier {
         'ratingKey': ratingKey,
         'audioStreamIndex': _audioStreamIndex,
         'playbackPosSec': startPosition.inSeconds < 0 ? 0 : startPosition.inSeconds,
-        'paddingSec': 0,
+        'paddingSec': _paddingSec,
         'enabledCategories': ['sexual_activity', 'nudity'],
         'includeRecap': true,
+        'bridgeGapSec': _bridgeGapSec,
+        'includeConnectedK': _includeConnectedK,
         'bypassCache': bypassCache,
         'bypassGate': effectiveBypassGate,
         'debug': _devModeEnabled || _debugHudEnabled,
@@ -547,8 +775,12 @@ class VeilModeSceneController extends ChangeNotifier {
       _gateSkipped = gateSkipped;
       _reconnectAttempts = 0;
 
-      _positionSubscription?.cancel();
+      _skippedRangeIds.clear();
+    _lastTickPosMs = null;
+      unawaited(_positionSubscription?.cancel());
       _positionSubscription = player.streams.position.listen(_onPositionTick);
+      unawaited(_playingSubscription?.cancel());
+      _playingSubscription = player.streams.playing.listen(_onPlayingChanged);
 
       _progressTimer?.cancel();
       if (!gateSkipped) {
@@ -651,10 +883,50 @@ class VeilModeSceneController extends ChangeNotifier {
     });
   }
 
+  void _onPlayingChanged(bool isPlaying) {
+    if (_disposed || !_recapPauseActive || !isPlaying) return;
+    final started = _recapPauseStartedAt;
+    if (started != null && DateTime.now().difference(started) < const Duration(milliseconds: 500)) {
+      return;
+    }
+    // User pressed Play/OK during the recap pause — dismiss card and let playback continue.
+    _cancelRecapPause(resumePlayback: false);
+  }
+
+  void _cancelRecapPause({required bool resumePlayback}) {
+    _recapPauseTimer?.cancel();
+    _recapPauseTimer = null;
+    final wasActive = _recapPauseActive;
+    _recapPauseActive = false;
+    _recapPauseRange = null;
+    _recapPauseStartedAt = null;
+    _recapPauseRemainingSec = 0;
+    _recapPauseTotalSec = 0;
+    if (wasActive) {
+      if (_bannerState?.kind == VeilModeSceneBannerKind.recapPause) {
+        _bannerState = null;
+      }
+      notifyListeners();
+      if (resumePlayback && !_disposed) {
+        unawaited(player.play().catchError((Object e) {
+          appLogger.d('[VeilModeScene] Resume after recap pause failed: $e');
+        }));
+      }
+      if (!_disposed && _enabled) {
+        _onPositionTick(player.currentPosition);
+      }
+    }
+  }
+
   /// Debounced seek notification so the sidecar cancels obsolete jobs and prioritizes the new playhead.
   void notifySeek(Duration position) {
     if (_disposed || !_enabled || _sessionId == null) return;
+    if (_skipInProgress) return;
 
+    _lastTickPosMs = null;
+    _cancelRecapPause(resumePlayback: false);
+    _skippedRangeIds.clear();
+    _lastTickPosMs = null;
     _activeRangeId = null;
     _activeRange = null;
     _startToInSceneTimer?.cancel();
@@ -676,8 +948,113 @@ class VeilModeSceneController extends ChangeNotifier {
     });
   }
 
+  Future<void> _executeAutoSkip(VeilModeSceneRange match) async {
+    if (_disposed || !_enabled || _skipInProgress) return;
+    _skipInProgress = true;
+    _skippedRangeIds.add(match.rangeId);
+    _activeRangeId = null;
+    _activeRange = null;
+    _startToInSceneTimer?.cancel();
+    _startToInSceneTimer = null;
+    _endToastTimer?.cancel();
+    _endToastTimer = null;
+    _degradedToastTimer?.cancel();
+    _degradedToastTimer = null;
+
+    final wasPlaying = player.state.playing;
+    final durMs = player.state.duration.inMilliseconds;
+    final targetMs = durMs > 0
+        ? (match.endMs + 250).clamp(0, durMs)
+        : match.endMs + 250;
+    final skipLenSec = ((match.endMs - match.startMs) / 1000).round().clamp(1, 36000);
+    final spanLabel = '${formatSceneMs(match.startMs)} → ${formatSceneMs(match.endMs)} · ${skipLenSec}s';
+    final catLabel = _categoryLabel(match.category);
+
+    try {
+      await player.seek(Duration(milliseconds: targetMs));
+      if (_disposed || !_enabled) return;
+
+      final recap = match.recap;
+      if (wasPlaying && _pauseForRecap && recap != null && recap.isNotEmpty) {
+        final totalSec = computeRecapPauseSeconds(recap);
+        _recapPauseActive = true;
+        _recapPauseRange = match;
+        _recapPauseTotalSec = totalSec;
+        _recapPauseRemainingSec = totalSec;
+        _recapPauseStartedAt = DateTime.now();
+
+        try {
+          await player.pause();
+        } catch (e) {
+          appLogger.d('[VeilModeScene] Pause for recap failed: $e');
+        }
+        if (_disposed || !_enabled || !_recapPauseActive) return;
+
+        _bannerState = VeilModeSceneBannerState(
+          kind: VeilModeSceneBannerKind.recapPause,
+          title: 'Scene skipped',
+          summary: recap,
+          timeSpanLabel: spanLabel,
+          categoryLabel: catLabel,
+          countdownRemainingSec: _recapPauseRemainingSec,
+          countdownTotalSec: _recapPauseTotalSec,
+        );
+        notifyListeners();
+
+        _recapPauseTimer?.cancel();
+        _recapPauseTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+          if (_disposed || !_enabled || !_recapPauseActive) {
+            timer.cancel();
+            return;
+          }
+          _recapPauseRemainingSec -= 1;
+          if (_recapPauseRemainingSec <= 0) {
+            timer.cancel();
+            _cancelRecapPause(resumePlayback: true);
+            return;
+          }
+          final r = _recapPauseRange ?? match;
+          _bannerState = VeilModeSceneBannerState(
+            kind: VeilModeSceneBannerKind.recapPause,
+            title: 'Scene skipped',
+            summary: r.recap,
+            timeSpanLabel: spanLabel,
+            categoryLabel: catLabel,
+            countdownRemainingSec: _recapPauseRemainingSec,
+            countdownTotalSec: _recapPauseTotalSec,
+          );
+          notifyListeners();
+        });
+      } else {
+        final toastSec = (recap != null && recap.isNotEmpty)
+            ? computeRecapPauseSeconds(recap)
+            : 4;
+        _bannerState = VeilModeSceneBannerState(
+          kind: VeilModeSceneBannerKind.skippedToast,
+          title: 'Scene skipped',
+          summary: recap,
+          timeSpanLabel: spanLabel,
+          categoryLabel: catLabel,
+        );
+        notifyListeners();
+
+        _endToastTimer?.cancel();
+        _endToastTimer = Timer(Duration(seconds: toastSec), () {
+          if (_disposed) return;
+          if (_bannerState?.kind == VeilModeSceneBannerKind.skippedToast) {
+            _bannerState = null;
+            notifyListeners();
+          }
+        });
+      }
+    } finally {
+      _skipInProgress = false;
+    }
+  }
+
   void _onPositionTick(Duration position) {
     if (_disposed) return;
+    _lastTickPosMs = position.inMilliseconds;
     if (_debugHudEnabled) {
       final sec = position.inSeconds;
       if (sec != _lastHudTickSec) {
@@ -687,13 +1064,91 @@ class VeilModeSceneController extends ChangeNotifier {
     }
     if (!_enabled || _isInitializing || _reconnecting) return;
 
-    final posMs = position.inMilliseconds;
-    VeilModeSceneRange? match;
-    for (final r in _ranges) {
-      if (posMs >= r.startMs && posMs < r.endMs) {
-        match = r;
-        break;
+    // Refresh recap text live if SSE updated the range we're paused on.
+    if (_recapPauseActive && _recapPauseRange != null) {
+      for (final r in _ranges) {
+        if (r.rangeId == _recapPauseRange!.rangeId && r.recap != _recapPauseRange!.recap) {
+          _recapPauseRange = r;
+          final cur = _bannerState;
+          if (cur != null && cur.kind == VeilModeSceneBannerKind.recapPause) {
+            _bannerState = VeilModeSceneBannerState(
+              kind: cur.kind,
+              title: cur.title,
+              summary: r.recap,
+              timeSpanLabel: cur.timeSpanLabel,
+              categoryLabel: cur.categoryLabel,
+              countdownRemainingSec: cur.countdownRemainingSec,
+              countdownTotalSec: cur.countdownTotalSec,
+            );
+            notifyListeners();
+          }
+          break;
+        }
       }
+      return;
+    }
+
+    final eval = evaluateScenePosition(
+      ranges: _ranges,
+      posMs: position.inMilliseconds,
+      leadWarningSec: _leadWarningSec,
+      autoSkipEnabled: _autoSkipEnabled,
+      skippedRangeIds: _skippedRangeIds,
+      recapPauseActive: _recapPauseActive,
+    );
+
+    if (eval.kind == VeilModeSceneTickActionKind.warnUpcoming) {
+      final r = eval.range!;
+      final remaining = eval.warningRemainingSec!;
+      final total = eval.warningTotalSec!;
+      _endToastTimer?.cancel();
+      _endToastTimer = null;
+      _degradedToastTimer?.cancel();
+      _degradedToastTimer = null;
+
+      final nextTitle = _autoSkipEnabled
+          ? 'Skipping in ${remaining}s'
+          : 'Flagged scene in ${remaining}s';
+      final nextSpan = '${formatSceneMs(r.startMs)} → ${formatSceneMs(r.endMs)}';
+      final nextCat = _categoryLabel(r.category);
+      final cur = _bannerState;
+      final unchanged = cur != null &&
+          cur.kind == VeilModeSceneBannerKind.skipIncoming &&
+          cur.title == nextTitle &&
+          cur.timeSpanLabel == nextSpan &&
+          cur.categoryLabel == nextCat &&
+          cur.countdownRemainingSec == remaining &&
+          cur.countdownTotalSec == total;
+      if (!unchanged) {
+        _bannerState = VeilModeSceneBannerState(
+          kind: VeilModeSceneBannerKind.skipIncoming,
+          title: nextTitle,
+          timeSpanLabel: nextSpan,
+          categoryLabel: nextCat,
+          countdownRemainingSec: remaining,
+          countdownTotalSec: total,
+        );
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (eval.kind == VeilModeSceneTickActionKind.none &&
+        _bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
+      _bannerState = null;
+      notifyListeners();
+    }
+
+    final match = eval.kind == VeilModeSceneTickActionKind.enterRange ? eval.range : null;
+
+    if (_autoSkipEnabled) {
+      if (match != null && !_skipInProgress) {
+        if (_bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
+          _bannerState = null;
+        }
+        unawaited(_executeAutoSkip(match));
+      }
+      return;
     }
 
     if (match != null) {
@@ -758,7 +1213,7 @@ class VeilModeSceneController extends ChangeNotifier {
       _startToInSceneTimer?.cancel();
       _startToInSceneTimer = null;
 
-      if (ended != null && posMs >= ended.endMs && posMs <= ended.endMs + 5000) {
+      if (ended != null && position.inMilliseconds >= ended.endMs && position.inMilliseconds <= ended.endMs + 5000) {
         _bannerState = VeilModeSceneBannerState(
           kind: VeilModeSceneBannerKind.skipEnd,
           title: 'Scene skip would end',
@@ -1063,10 +1518,21 @@ class VeilModeSceneController extends ChangeNotifier {
     _degradedToastTimer = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _recapPauseTimer?.cancel();
+    _recapPauseTimer = null;
+    _recapPauseActive = false;
+    _recapPauseRange = null;
+    _recapPauseStartedAt = null;
+    _skippedRangeIds.clear();
+    _lastTickPosMs = null;
 
     final posSub = _positionSubscription;
     _positionSubscription = null;
     if (posSub != null) unawaited(posSub.cancel());
+
+    final playSub = _playingSubscription;
+    _playingSubscription = null;
+    if (playSub != null) unawaited(playSub.cancel());
 
     final sseSub = _sseSubscription;
     _sseSubscription = null;

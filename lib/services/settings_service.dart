@@ -911,9 +911,14 @@ class SettingsService extends BaseSharedPreferencesService {
   static const famvidSubtitleMaskMode = StringPref('famvid_subtitle_mask_mode', defaultValue: 'fixed');
   static const famvidPreferExternalSrt = BoolPref('famvid_prefer_external_srt', defaultValue: true);
 
-  /// VeilMode scene detection (Smart Skip) — currently displays on-screen
-  /// preview indicators without automatically seeking playback.
+  /// VeilMode scene detection (Smart Skip).
   static const veilModeSceneDetectionEnabled = BoolPref('veilmode_scene_detection_enabled', defaultValue: false);
+  static const veilModeSceneAutoSkipEnabled = BoolPref('veilmode_scene_auto_skip_enabled', defaultValue: false);
+  static const veilModeScenePauseForRecap = BoolPref('veilmode_scene_pause_for_recap', defaultValue: true);
+  static const veilModeSceneBridgeGapSec = IntPref('veilmode_scene_bridge_gap_sec', defaultValue: 10);
+  static const veilModeSceneIncludeConnectedK = BoolPref('veilmode_scene_include_connected_k', defaultValue: true);
+  static const veilModeSceneLeadWarningSec = IntPref('veilmode_scene_lead_warning_sec', defaultValue: 3);
+  static const veilModeScenePaddingSec = IntPref('veilmode_scene_padding_sec', defaultValue: 2);
 
   /// VeilMode developer/testing options (off by default).
   static const veilModeDevModeEnabled = BoolPref('veilmode_dev_mode_enabled', defaultValue: false);
@@ -1583,6 +1588,12 @@ class SettingsService extends BaseSharedPreferencesService {
     famvidSubtitleMaskMode,
     famvidPreferExternalSrt,
     veilModeSceneDetectionEnabled,
+    veilModeSceneAutoSkipEnabled,
+    veilModeScenePauseForRecap,
+    veilModeSceneBridgeGapSec,
+    veilModeSceneIncludeConnectedK,
+    veilModeSceneLeadWarningSec,
+    veilModeScenePaddingSec,
     veilModeDevModeEnabled,
     veilModeDebugHudEnabled,
     veilModeBypassRiskGate,

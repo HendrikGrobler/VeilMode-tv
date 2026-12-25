@@ -208,6 +208,12 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
 
     final sidecarUrl = settingsService.read(SettingsService.famvidSidecarUrl);
     final initiallyEnabled = settingsService.read(SettingsService.veilModeSceneDetectionEnabled);
+    final autoSkipEnabled = settingsService.read(SettingsService.veilModeSceneAutoSkipEnabled);
+    final pauseForRecap = settingsService.read(SettingsService.veilModeScenePauseForRecap);
+    final bridgeGapSec = settingsService.read(SettingsService.veilModeSceneBridgeGapSec);
+    final includeConnectedK = settingsService.read(SettingsService.veilModeSceneIncludeConnectedK);
+    final leadWarningSec = settingsService.read(SettingsService.veilModeSceneLeadWarningSec);
+    final paddingSec = settingsService.read(SettingsService.veilModeScenePaddingSec);
     final devModeEnabled = settingsService.read(SettingsService.veilModeDevModeEnabled);
     final debugHudEnabled = settingsService.read(SettingsService.veilModeDebugHudEnabled);
     final bypassRiskGate = settingsService.read(SettingsService.veilModeBypassRiskGate);
@@ -219,6 +225,12 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       initiallyEnabled: initiallyEnabled,
       audioStreamIndex: audioStreamIndex,
       subtitleStreamId: subtitleStreamId,
+      initialAutoSkipEnabled: autoSkipEnabled,
+      initialPauseForRecap: pauseForRecap,
+      initialBridgeGapSec: bridgeGapSec,
+      initialIncludeConnectedK: includeConnectedK,
+      initialLeadWarningSec: leadWarningSec,
+      initialPaddingSec: paddingSec,
       devModeEnabled: devModeEnabled,
       initialDebugHudEnabled: debugHudEnabled,
       initialBypassGate: bypassRiskGate,

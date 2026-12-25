@@ -26,6 +26,11 @@ class VeilModeSettingsScreen extends StatelessWidget {
         SettingsService.famvidFilterRulesJson,
         SettingsService.famvidFilterProfile,
         SettingsService.veilModeSceneDetectionEnabled,
+        SettingsService.veilModeSceneAutoSkipEnabled,
+        SettingsService.veilModeScenePauseForRecap,
+        SettingsService.veilModeSceneBridgeGapSec,
+        SettingsService.veilModeSceneIncludeConnectedK,
+        SettingsService.veilModeSceneLeadWarningSec,
         SettingsService.veilModeDevModeEnabled,
         SettingsService.veilModeDebugHudEnabled,
         SettingsService.veilModeBypassRiskGate,
@@ -35,6 +40,7 @@ class VeilModeSettingsScreen extends StatelessWidget {
         final exoActive = !Platform.isAndroid || svc.read(SettingsService.useExoPlayer);
         final filterEnabled = svc.read(SettingsService.famvidFilterEnabled);
         final sceneEnabled = svc.read(SettingsService.veilModeSceneDetectionEnabled);
+        final sceneAutoSkip = svc.read(SettingsService.veilModeSceneAutoSkipEnabled);
         final devModeEnabled = svc.read(SettingsService.veilModeDevModeEnabled);
 
         return SettingsPage(
@@ -47,7 +53,7 @@ class VeilModeSettingsScreen extends StatelessWidget {
                   icon: Symbols.fast_forward_rounded,
                   title: 'Scene Detection (Smart Skip)',
                   subtitle:
-                      'Detects explicit scenes using your VeilMode sidecar (currently shows on-screen preview indicators without skipping)',
+                      'Detects explicit scenes using your VeilMode sidecar (auto-skip or preview indicators)',
                 ),
                 if (!exoActive)
                   const SettingSwitchTile(
@@ -77,6 +83,79 @@ class VeilModeSettingsScreen extends StatelessWidget {
                   ),
               ],
             ),
+            if (sceneEnabled)
+              SettingsGroup(
+                title: 'Scene Detection',
+                children: [
+                  const SettingSwitchTile(
+                    pref: SettingsService.veilModeSceneAutoSkipEnabled,
+                    icon: Symbols.skip_next_rounded,
+                    title: 'Auto-Skip Flagged Scenes',
+                    subtitle: 'Automatically jumps past flagged scenes (off = preview banners only)',
+                  ),
+                  if (sceneAutoSkip)
+                    const SettingSwitchTile(
+                      pref: SettingsService.veilModeScenePauseForRecap,
+                      icon: Symbols.pause_circle_rounded,
+                      title: 'Pause to Show Recap',
+                      subtitle:
+                          'Briefly pauses after skipping so you can read the plot recap, then auto-resumes',
+                    ),
+                  SettingSelectionTile<int>(
+                    pref: SettingsService.veilModeSceneBridgeGapSec,
+                    icon: Symbols.merge_rounded,
+                    title: 'Bridge Nearby Scenes',
+                    subtitleBuilder: (v) => v == 0
+                        ? '0 s (Off — keep separate scenes independent)'
+                        : 'Merge scenes within $v s (including across sex & nudity)',
+                    options: const [
+                      DialogOption(value: 0, title: '0 s (Off)', subtitle: 'Only merge touching or overlapping spans'),
+                      DialogOption(value: 5, title: '5 s', subtitle: 'Bridge very short cutaways'),
+                      DialogOption(value: 10, title: '10 s (Default)', subtitle: 'Smoothly bridges brief cutaways mid-scene'),
+                      DialogOption(value: 15, title: '15 s', subtitle: 'Wider bridging'),
+                      DialogOption(value: 20, title: '20 s', subtitle: 'Aggressive bridging'),
+                    ],
+                  ),
+                  const SettingSwitchTile(
+                    pref: SettingsService.veilModeSceneIncludeConnectedK,
+                    icon: Symbols.link_rounded,
+                    title: 'Include Lead-in & Aftermath (K)',
+                    subtitle:
+                        'Absorbs uncertain intimacy windows attached to a confirmed scene (standalone kisses stay untouched)',
+                  ),
+                  SettingSelectionTile<int>(
+                    pref: SettingsService.veilModeScenePaddingSec,
+                    icon: Symbols.unfold_more_rounded,
+                    title: 'Scene Padding',
+                    subtitleBuilder: (v) => v == 0
+                        ? '0 s — exact detected edges (may briefly flash scene start)'
+                        : 'Pads ${v}s before and after each skipped scene',
+                    options: const [
+                      DialogOption(value: 0, title: '0 s', subtitle: 'Exact detected boundaries only'),
+                      DialogOption(value: 1, title: '1 s', subtitle: 'Tight buffer'),
+                      DialogOption(value: 2, title: '2 s (Default)', subtitle: 'Avoids start-of-scene flashes'),
+                      DialogOption(value: 3, title: '3 s', subtitle: 'Extra margin'),
+                      DialogOption(value: 4, title: '4 s', subtitle: 'Wide buffer'),
+                      DialogOption(value: 5, title: '5 s', subtitle: 'Maximum safety margin'),
+                    ],
+                  ),
+                  SettingSelectionTile<int>(
+                    pref: SettingsService.veilModeSceneLeadWarningSec,
+                    icon: Symbols.timer_rounded,
+                    title: 'Incoming Skip Warning',
+                    subtitleBuilder: (v) => v == 0
+                        ? 'Off — no countdown before entering a flagged scene'
+                        : 'Shows a compact ${v}s countdown before a flagged scene starts',
+                    options: const [
+                      DialogOption(value: 0, title: 'Off', subtitle: 'Jump or alert immediately with no countdown'),
+                      DialogOption(value: 2, title: '2 s', subtitle: 'Brief heads-up'),
+                      DialogOption(value: 3, title: '3 s (Default)', subtitle: 'Clear warning during lead-in scenes'),
+                      DialogOption(value: 5, title: '5 s', subtitle: 'Extra time to decide on manual skip'),
+                      DialogOption(value: 8, title: '8 s', subtitle: 'Early warning'),
+                    ],
+                  ),
+                ],
+              ),
             if (filterEnabled)
               SettingsGroup(
                 title: 'Audio',
