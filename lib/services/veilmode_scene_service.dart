@@ -385,6 +385,8 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _activeBypassCache = false;
   int _lastHudTickSec = -1;
   int _paddingSec;
+  bool _skipSex;
+  String _nudityMode;
   int? _lastTickPosMs;
   VeilModeSceneDebugState? _debugState;
 
@@ -418,6 +420,8 @@ class VeilModeSceneController extends ChangeNotifier {
     bool initialIncludeConnectedK = true,
     int initialLeadWarningSec = 3,
     int initialPaddingSec = 2,
+    bool initialSkipSex = true,
+    String initialNudityMode = 'all',
     bool devModeEnabled = false,
     bool initialDebugHudEnabled = false,
     bool initialBypassGate = false,
@@ -434,6 +438,8 @@ class VeilModeSceneController extends ChangeNotifier {
         _includeConnectedK = initialIncludeConnectedK,
         _leadWarningSec = initialLeadWarningSec < 0 ? 0 : initialLeadWarningSec,
         _paddingSec = initialPaddingSec.clamp(0, 30),
+        _skipSex = initialSkipSex,
+        _nudityMode = _normalizeNudityMode(initialNudityMode),
         _devModeEnabled = devModeEnabled,
         _debugHudEnabled = devModeEnabled && initialDebugHudEnabled,
         _bypassGate = devModeEnabled && initialBypassGate,
@@ -448,6 +454,19 @@ class VeilModeSceneController extends ChangeNotifier {
   bool get includeConnectedK => _includeConnectedK;
   int get leadWarningSec => _leadWarningSec;
   int get paddingSec => _paddingSec;
+  bool get skipSex => _skipSex;
+  String get nudityMode => _nudityMode;
+
+  static String _normalizeNudityMode(String mode) => switch (mode) {
+        'intimate_only' => 'intimate_only',
+        'off' => 'off',
+        _ => 'all',
+      };
+
+  List<String> _enabledCategoriesList() => [
+        if (_skipSex) 'sexual_activity',
+        if (_nudityMode != 'off') 'nudity',
+      ];
   bool get devModeEnabled => _devModeEnabled;
   bool get debugHudEnabled => _debugHudEnabled;
   bool get bypassGate => _bypassGate;
@@ -488,6 +507,34 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_disposed || _pauseForRecap == enabled) return;
     _pauseForRecap = enabled;
     notifyListeners();
+  }
+
+  Future<void> setSkipSex(bool enabled) async {
+    if (_disposed || _skipSex == enabled) return;
+    _skipSex = enabled;
+    _skippedRangeIds.clear();
+    notifyListeners();
+    final id = _sessionId;
+    if (id != null && _enabled) {
+      await _patchSettings(id, _requestGeneration, {
+        'enabledCategories': _enabledCategoriesList(),
+      });
+    }
+  }
+
+  Future<void> setNudityMode(String mode) async {
+    final normalized = _normalizeNudityMode(mode);
+    if (_disposed || _nudityMode == normalized) return;
+    _nudityMode = normalized;
+    _skippedRangeIds.clear();
+    notifyListeners();
+    final id = _sessionId;
+    if (id != null && _enabled) {
+      await _patchSettings(id, _requestGeneration, {
+        'enabledCategories': _enabledCategoriesList(),
+        'nudityMode': normalized,
+      });
+    }
   }
 
   Future<void> setPaddingSec(int seconds) async {
@@ -728,7 +775,8 @@ class VeilModeSceneController extends ChangeNotifier {
         'audioStreamIndex': _audioStreamIndex,
         'playbackPosSec': startPosition.inSeconds < 0 ? 0 : startPosition.inSeconds,
         'paddingSec': _paddingSec,
-        'enabledCategories': ['sexual_activity', 'nudity'],
+        'enabledCategories': _enabledCategoriesList(),
+        'nudityMode': _nudityMode,
         'includeRecap': true,
         'bridgeGapSec': _bridgeGapSec,
         'includeConnectedK': _includeConnectedK,

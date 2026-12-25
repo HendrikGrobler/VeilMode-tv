@@ -55,7 +55,6 @@ import 'about_screen.dart';
 import 'add_connection_screen.dart';
 import 'account_preferences_screen.dart';
 import 'appearance_settings_screen.dart';
-import 'famvid_filter_settings_screen.dart';
 import 'general_settings_screen.dart';
 import 'keyboard_shortcuts_screen.dart';
 import 'logs_screen.dart';
@@ -273,23 +272,25 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
   Widget _buildVeilModeTile() {
     return SettingsBuilder(
       prefs: const [
-        settings.SettingsService.useExoPlayer,
         settings.SettingsService.famvidFilterEnabled,
         settings.SettingsService.famvidFilterRulesJson,
         settings.SettingsService.famvidFilterProfile,
+        settings.SettingsService.veilModeSceneDetectionEnabled,
+        settings.SettingsService.veilModeSceneAutoSkipEnabled,
+        settings.SettingsService.veilModeSceneSkipSex,
+        settings.SettingsService.veilModeSceneNudityMode,
       ],
       builder: (context) {
-        final exoActive = _settingsService.read(settings.SettingsService.useExoPlayer);
-        final enabled = _settingsService.read(settings.SettingsService.famvidFilterEnabled);
-        final subtitle = !exoActive
-            ? 'Requires ExoPlayer — tap to configure'
-            : !enabled
-            ? 'Off — tap to enable audio & subtitle filtering'
-            : 'On · ${FamvidFilterSettingsScreen.readCurrentRules(_settingsService).summaryLine()}';
+        final profanityOn = _settingsService.read(settings.SettingsService.famvidFilterEnabled);
+        final sceneOn = _settingsService.read(settings.SettingsService.veilModeSceneDetectionEnabled);
+        final autoSkip = _settingsService.read(settings.SettingsService.veilModeSceneAutoSkipEnabled);
+        final sceneLabel = sceneOn ? (autoSkip ? 'On (Auto-skip)' : 'On (Preview)') : 'Manual';
+        final profanityLabel = profanityOn ? 'On' : 'Manual';
+        final subtitle = 'Scene: $sceneLabel · Profanity: $profanityLabel';
 
         return FocusableListTile(
           focusNode: _focusTracker.get(_kVeilMode),
-          leading: VeilModeLogoMark(size: 24, opacity: enabled && exoActive ? 0.95 : 0.45),
+          leading: VeilModeLogoMark(size: 24, opacity: sceneOn || profanityOn ? 0.95 : 0.55),
           title: const Text('VeilMode'),
           subtitle: Text(subtitle),
           trailing: const AppIcon(Symbols.chevron_right_rounded, fill: 1),

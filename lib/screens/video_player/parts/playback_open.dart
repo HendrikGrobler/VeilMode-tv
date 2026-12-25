@@ -214,6 +214,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final includeConnectedK = settingsService.read(SettingsService.veilModeSceneIncludeConnectedK);
     final leadWarningSec = settingsService.read(SettingsService.veilModeSceneLeadWarningSec);
     final paddingSec = settingsService.read(SettingsService.veilModeScenePaddingSec);
+    final skipSex = settingsService.read(SettingsService.veilModeSceneSkipSex);
+    final nudityMode = settingsService.read(SettingsService.veilModeSceneNudityMode);
     final devModeEnabled = settingsService.read(SettingsService.veilModeDevModeEnabled);
     final debugHudEnabled = settingsService.read(SettingsService.veilModeDebugHudEnabled);
     final bypassRiskGate = settingsService.read(SettingsService.veilModeBypassRiskGate);
@@ -231,6 +233,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       initialIncludeConnectedK: includeConnectedK,
       initialLeadWarningSec: leadWarningSec,
       initialPaddingSec: paddingSec,
+      initialSkipSex: skipSex,
+      initialNudityMode: nudityMode,
       devModeEnabled: devModeEnabled,
       initialDebugHudEnabled: debugHudEnabled,
       initialBypassGate: bypassRiskGate,

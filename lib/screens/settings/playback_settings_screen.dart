@@ -70,7 +70,6 @@ class PlaybackSettingsScreen extends StatelessWidget {
             SettingsGroup(
               title: t.settings.player,
               children: [
-                if (Platform.isAndroid) _playerBackendSelector(),
                 if (PlatformDetector.supportsExternalPlayers()) _externalPlayerTile(),
                 if (!exoActive) _mpvConfigTile(),
                 _hardwareDecodingTile(),
@@ -421,16 +420,6 @@ class PlaybackSettingsScreen extends StatelessWidget {
         title: t.settings.gesturePinchToZoom,
         subtitle: t.settings.gesturePinchToZoomDescription,
       ),
-    ],
-  );
-
-  Widget _playerBackendSelector() => SettingSegmentedTile<bool>(
-    pref: SettingsService.useExoPlayer,
-    icon: Symbols.play_circle_rounded,
-    title: t.settings.playerBackend,
-    segments: [
-      ButtonSegment(value: true, label: Text(t.settings.exoPlayer)),
-      ButtonSegment(value: false, label: Text(t.settings.mpv)),
     ],
   );
 

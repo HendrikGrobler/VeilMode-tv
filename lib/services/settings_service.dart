@@ -919,6 +919,8 @@ class SettingsService extends BaseSharedPreferencesService {
   static const veilModeSceneIncludeConnectedK = BoolPref('veilmode_scene_include_connected_k', defaultValue: true);
   static const veilModeSceneLeadWarningSec = IntPref('veilmode_scene_lead_warning_sec', defaultValue: 3);
   static const veilModeScenePaddingSec = IntPref('veilmode_scene_padding_sec', defaultValue: 2);
+  static const veilModeSceneSkipSex = BoolPref('veilmode_scene_skip_sex', defaultValue: true);
+  static const veilModeSceneNudityMode = StringPref('veilmode_scene_nudity_mode', defaultValue: 'all');
 
   /// VeilMode developer/testing options (off by default).
   static const veilModeDevModeEnabled = BoolPref('veilmode_dev_mode_enabled', defaultValue: false);
@@ -1193,6 +1195,11 @@ class SettingsService extends BaseSharedPreferencesService {
     // One-way move to the mpv default: the pre-`android_use_exoplayer` pick is
     // dropped rather than carried over, and nothing reads the old key.
     await prefs.remove(_legacyUseExoPlayerKey);
+    // ExoPlayer is the active Android backend; keep MPV code in place for future use
+    // but reset any older MPV selection back to ExoPlayer so VeilMode works reliably.
+    if (Platform.isAndroid && !read(useExoPlayer)) {
+      await write(useExoPlayer, true);
+    }
     await _resetGlobalsOfKeyedPlayerScopes();
 
     // The custom relay of Plezy's former Watch Together protocol: no Open
@@ -1594,6 +1601,8 @@ class SettingsService extends BaseSharedPreferencesService {
     veilModeSceneIncludeConnectedK,
     veilModeSceneLeadWarningSec,
     veilModeScenePaddingSec,
+    veilModeSceneSkipSex,
+    veilModeSceneNudityMode,
     veilModeDevModeEnabled,
     veilModeDebugHudEnabled,
     veilModeBypassRiskGate,
