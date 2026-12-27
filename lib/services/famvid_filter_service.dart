@@ -56,6 +56,7 @@ class FamvidMuteWindow {
 class FamvidFilterController {
   final String sidecarBaseUrl;
   final String plexToken;
+  final String? plexAccountToken;
   final String ratingKey;
   final String profileId;
   final Map<String, Object?>? _initialFilterRules;
@@ -85,6 +86,7 @@ class FamvidFilterController {
   FamvidFilterController({
     required String sidecarUrl,
     required this.plexToken,
+    this.plexAccountToken,
     required this.ratingKey,
     required this.profileId,
     Map<String, Object?>? filterRules,
@@ -141,6 +143,18 @@ class FamvidFilterController {
     return '${_padMs}ms · $filterLevelLabel';
   }
 
+  Map<String, String> _authHeaders({bool json = false}) {
+    final headers = <String, String>{'X-Plex-Token': plexToken};
+    final account = plexAccountToken?.trim();
+    if (account != null && account.isNotEmpty) {
+      headers['X-Plex-Account-Token'] = account;
+    }
+    if (json) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return headers;
+  }
+
   Future<void> start({required Duration startPosition, int audioStreamIndex = 0}) async {
     if (_disposed) return;
     _lastAudioStreamIndex = audioStreamIndex;
@@ -168,10 +182,7 @@ class FamvidFilterController {
       final response = await _httpClient
           .post(
             uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Plex-Token': plexToken,
-            },
+            headers: _authHeaders(json: true),
             body: jsonEncode({
               'ratingKey': ratingKey,
               'audioStreamIndex': audioStreamIndex,
@@ -187,7 +198,13 @@ class FamvidFilterController {
       if (_disposed || gen != _requestGeneration) return;
 
       if (response.statusCode == 401 || response.statusCode == 403) {
-        onError?.call('FamVidTV filter rejected Plex authorization (${response.statusCode}).');
+        final decoded = _tryDecodeMap(response.body);
+        final msg = decoded?['message'] as String?;
+        onError?.call(
+          msg != null && msg.isNotEmpty
+              ? msg
+              : 'FamVidTV filter rejected Plex authorization (${response.statusCode}).',
+        );
         return;
       }
       if (response.statusCode == 422) {
@@ -305,10 +322,7 @@ class FamvidFilterController {
       await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/filter/session/$sessionId/seek'),
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Plex-Token': plexToken,
-            },
+            headers: _authHeaders(json: true),
             body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
           )
           .timeout(const Duration(seconds: 5));
@@ -327,7 +341,7 @@ class FamvidFilterController {
       Uri.parse('$sidecarBaseUrl/v1/filter/session/$sessionId/stream'),
     );
     request.headers['Accept'] = 'text/event-stream';
-    request.headers['X-Plex-Token'] = plexToken;
+    request.headers.addAll(_authHeaders());
 
     unawaited(() async {
       try {

@@ -32,10 +32,10 @@
     <uses-feature android:name="android.hardware.type.automotive" android:required="false" />
 
     <application
-        android:label="VeilMode Plezy"
+        android:label="VeilMode TV"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher"
-        android:banner="@drawable/tv_banner"
+        android:icon="@mipmap/ic_launcher_veilmode"
+        android:banner="@drawable/tv_banner_veilmode"
         android:appCategory="video"
         android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -8,16 +10,82 @@ import 'package:plezy/models/famvid_filter_rules.dart';
 import 'package:plezy/mpv/mpv.dart';
 import 'package:plezy/services/famvid_filter_service.dart';
 import 'package:plezy/services/playback_initialization_types.dart';
+import 'package:plezy/services/veilmode_scene_service.dart';
+
+class _FakePlayerStreams implements PlayerStreams {
+  final StreamController<Duration> positionCtrl = StreamController<Duration>.broadcast();
+  final StreamController<bool> playingCtrl = StreamController<bool>.broadcast();
+
+  @override
+  Stream<Duration> get position => positionCtrl.stream;
+
+  @override
+  Stream<bool> get playing => playingCtrl.stream;
+
+  void close() {
+    positionCtrl.close();
+    playingCtrl.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _FakePlayer implements Player {
   final List<List<AudioMuteWindow>> receivedWindows = [];
   final List<({bool enabled, bool centerChannelOnly, String subtitleMaskMode})> receivedConfigs = [];
+  final List<double> volumeCalls = [];
+  final List<Duration> seekCalls = [];
+  final _FakePlayerStreams fakeStreams = _FakePlayerStreams();
+  bool playingState = false;
+  double volumeState = 100.0;
+  Duration posState = const Duration(seconds: 42);
+  Duration durationState = const Duration(minutes: 10);
+  bool throwOnSeek = false;
+  void Function()? onBeforeSeek;
 
   @override
   String get playerType => 'exoplayer';
 
   @override
-  Duration get currentPosition => const Duration(seconds: 42);
+  PlayerState get state => PlayerState(
+        playing: playingState,
+        volume: volumeState,
+        position: posState,
+        duration: durationState,
+      );
+
+  @override
+  PlayerStreams get streams => fakeStreams;
+
+  @override
+  Duration get currentPosition => posState;
+
+  @override
+  Future<void> pause() async {
+    playingState = false;
+  }
+
+  @override
+  Future<void> play() async {
+    playingState = true;
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    volumeState = volume;
+    volumeCalls.add(volume);
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    onBeforeSeek?.call();
+    if (throwOnSeek) {
+      throw StateError('seek failed');
+    }
+    posState = position;
+    seekCalls.add(position);
+  }
 
   @override
   Future<void> setAudioFilterConfig({
@@ -320,5 +388,301 @@ void main() {
     ));
 
     ctrl.dispose();
+  });
+
+  test('FamvidFilterController sends X-Plex-Account-Token when provided and surfaces 403 message', () async {
+    final fakePlayer = _FakePlayer();
+    final capturedHeaders = <Map<String, String>>[];
+    String? errMsg;
+
+    final mockClient = MockClient((request) async {
+      capturedHeaders.add(Map<String, String>.from(request.headers));
+      return http.Response(
+        jsonEncode({
+          'error': 'FORBIDDEN',
+          'message': 'This Plex account is not invited to use this VeilMode sidecar.',
+        }),
+        403,
+      );
+    });
+
+    final withAccount = FamvidFilterController(
+      sidecarUrl: 'https://filter.example.com',
+      plexToken: 'server-tok',
+      plexAccountToken: 'acct-tok',
+      ratingKey: '999',
+      profileId: 'family_default',
+      player: fakePlayer,
+      httpClient: mockClient,
+      onError: (m) => errMsg = m,
+    );
+    await withAccount.start(startPosition: Duration.zero);
+    expect(capturedHeaders.last['X-Plex-Token'], 'server-tok');
+    expect(capturedHeaders.last['X-Plex-Account-Token'], 'acct-tok');
+    expect(errMsg, 'This Plex account is not invited to use this VeilMode sidecar.');
+    withAccount.dispose();
+
+    final withoutAccount = FamvidFilterController(
+      sidecarUrl: 'https://filter.example.com',
+      plexToken: 'server-tok',
+      plexAccountToken: '   ',
+      ratingKey: '999',
+      profileId: 'family_default',
+      player: fakePlayer,
+      httpClient: mockClient,
+    );
+    await withoutAccount.start(startPosition: Duration.zero);
+    expect(capturedHeaders.last['X-Plex-Token'], 'server-tok');
+    expect(capturedHeaders.last.containsKey('X-Plex-Account-Token'), isFalse);
+    withoutAccount.dispose();
+  });
+
+  test('VeilModeSceneController sends X-Plex-Account-Token when non-empty and omits when empty', () async {
+    final fakePlayer = _FakePlayer();
+    final capturedHeaders = <Map<String, String>>[];
+
+    final mockClient = MockClient((request) async {
+      capturedHeaders.add(Map<String, String>.from(request.headers));
+      return http.Response(
+        jsonEncode({'error': 'FORBIDDEN', 'message': 'Not invited'}),
+        403,
+      );
+    });
+
+    final withAccount = VeilModeSceneController(
+      sidecarUrl: 'https://scene.example.com',
+      plexToken: 'server-tok',
+      plexAccountToken: 'acct-tok',
+      ratingKey: '999',
+      player: fakePlayer,
+      initiallyEnabled: true,
+      httpClient: mockClient,
+    );
+    await withAccount.initializeIfEnabled(startPosition: Duration.zero);
+    expect(capturedHeaders.last['X-Plex-Token'], 'server-tok');
+    expect(capturedHeaders.last['X-Plex-Account-Token'], 'acct-tok');
+    withAccount.dispose();
+
+    final withoutAccount = VeilModeSceneController(
+      sidecarUrl: 'https://scene.example.com',
+      plexToken: 'server-tok',
+      ratingKey: '999',
+      player: fakePlayer,
+      initiallyEnabled: true,
+      httpClient: mockClient,
+    );
+    await withoutAccount.initializeIfEnabled(startPosition: Duration.zero);
+    expect(capturedHeaders.last['X-Plex-Token'], 'server-tok');
+    expect(capturedHeaders.last.containsKey('X-Plex-Account-Token'), isFalse);
+    withoutAccount.dispose();
+  });
+
+  test('Findings #1 & #2: late auto-skip mutes immediately before seek and interrupted restore recovers volume', () async {
+    final fakePlayer = _FakePlayer()
+      ..playingState = true
+      ..volumeState = 85.0
+      ..posState = const Duration(seconds: 60);
+
+    bool mutedBeforeSeek = false;
+    Duration? scrimDurationBeforeSeek;
+    VeilModeSceneController? ctrlRef;
+    fakePlayer.onBeforeSeek = () {
+      mutedBeforeSeek = fakePlayer.volumeState == 0.0;
+      scrimDurationBeforeSeek = ctrlRef?.transitionScrimDuration;
+    };
+
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/v1/scene/session') {
+        return http.Response(
+          jsonEncode({
+            'sessionId': 's-skip',
+            'openingGateReady': true,
+            'gateSkipped': false,
+            'ranges': [
+              {
+                'rangeId': 'r1',
+                'category': 'sexual_activity',
+                'startMs': 60000,
+                'endMs': 90000,
+                'rawStartMs': 60000,
+                'rawEndMs': 90000,
+                'recap': 'Skipped.',
+              }
+            ],
+          }),
+          200,
+        );
+      }
+      if (request.headers['Accept'] == 'text/event-stream') {
+        return http.Response('', 200, headers: {'content-type': 'text/event-stream'});
+      }
+      return http.Response('{"ok":true}', 200);
+    });
+
+    final ctrl = VeilModeSceneController(
+      sidecarUrl: 'https://scene.example.com',
+      plexToken: 'tok',
+      ratingKey: '1',
+      player: fakePlayer,
+      initiallyEnabled: true,
+      initialAutoSkipEnabled: true,
+      initialPauseForRecap: false,
+      httpClient: mockClient,
+    );
+    ctrlRef = ctrl;
+
+    await ctrl.initializeIfEnabled(startPosition: const Duration(seconds: 60));
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    // Late detection (already at 60s) must mute immediately & snap scrim before seeking
+    expect(mutedBeforeSeek, isTrue);
+    expect(scrimDurationBeforeSeek, Duration.zero);
+    expect(fakePlayer.seekCalls, isNotEmpty);
+
+    // Interrupt mid-restore via notifySeek -> volume MUST return to 85.0
+    ctrl.notifySeek(const Duration(seconds: 120));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(fakePlayer.volumeState, 85.0);
+
+    ctrl.dispose();
+    fakePlayer.fakeStreams.close();
+  });
+
+  test('Finding #3: failed seek retries bounded times, warns user, and restores volume', () async {
+    // Serve a quiet local SSE endpoint so _reconnecting stays false while testing retries.
+    final sseServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    sseServer.listen((req) async {
+      if (req.uri.path.endsWith('/stream')) {
+        req.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
+        req.response.bufferOutput = false;
+        req.response.write(': keepalive\n\n');
+        await req.response.flush();
+      } else {
+        req.response.statusCode = 200;
+        req.response.write('{"ok":true}');
+        await req.response.close();
+      }
+    });
+    addTearDown(() => sseServer.close(force: true));
+    final baseUrl = 'http://127.0.0.1:${sseServer.port}';
+
+    final fakePlayer = _FakePlayer()
+      ..playingState = true
+      ..volumeState = 90.0
+      ..posState = const Duration(seconds: 60)
+      ..throwOnSeek = true;
+    String? errMsg;
+
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/v1/scene/session') {
+        return http.Response(
+          jsonEncode({
+            'sessionId': 's-fail',
+            'openingGateReady': true,
+            'gateSkipped': false,
+            'ranges': [
+              {
+                'rangeId': 'r-fail',
+                'category': 'sexual_activity',
+                'startMs': 60000,
+                'endMs': 90000,
+                'rawStartMs': 60000,
+                'rawEndMs': 90000,
+              }
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{"ok":true}', 200);
+    });
+
+    final ctrl = VeilModeSceneController(
+      sidecarUrl: baseUrl,
+      plexToken: 'tok',
+      ratingKey: '1',
+      player: fakePlayer,
+      initiallyEnabled: true,
+      initialAutoSkipEnabled: true,
+      initialPauseForRecap: false,
+      httpClient: mockClient,
+      onError: (m) => errMsg = m,
+    );
+
+    await ctrl.initializeIfEnabled(startPosition: const Duration(seconds: 60));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(fakePlayer.volumeState, 90.0);
+
+    // Trigger 2 more attempts past cooldown so max retries (2) are exceeded
+    for (var i = 0; i < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1050));
+      fakePlayer.fakeStreams.positionCtrl.add(const Duration(seconds: 60));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(errMsg, contains('Auto-skip failed'));
+    expect(fakePlayer.volumeState, 90.0);
+
+    ctrl.dispose();
+    fakePlayer.fakeStreams.close();
+  });
+
+  test('Finding #8: failed settings PATCH reverts local state and invokes onError', () async {
+    final fakePlayer = _FakePlayer();
+    String? errMsg;
+
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/v1/scene/session') {
+        return http.Response(
+          jsonEncode({
+            'sessionId': 's-patch',
+            'openingGateReady': true,
+            'gateSkipped': true,
+            'ranges': [],
+          }),
+          200,
+        );
+      }
+      if (request.url.path.endsWith('/settings')) {
+        return http.Response(
+          jsonEncode({'error': 'INTERNAL', 'message': 'sidecar down'}),
+          500,
+        );
+      }
+      if (request.headers['Accept'] == 'text/event-stream') {
+        return http.Response('', 200, headers: {'content-type': 'text/event-stream'});
+      }
+      return http.Response('{"ok":true}', 200);
+    });
+
+    final ctrl = VeilModeSceneController(
+      sidecarUrl: 'https://scene.example.com',
+      plexToken: 'tok',
+      ratingKey: '1',
+      player: fakePlayer,
+      initiallyEnabled: true,
+      initialSkipSex: true,
+      initialNudityMode: 'all',
+      initialPaddingSec: 2,
+      httpClient: mockClient,
+      onError: (m) => errMsg = m,
+    );
+
+    await ctrl.initializeIfEnabled(startPosition: Duration.zero);
+    await ctrl.setSkipSex(false);
+    expect(ctrl.skipSex, isTrue);
+    expect(errMsg, contains('sidecar down'));
+
+    errMsg = null;
+    await ctrl.setNudityMode('off');
+    expect(ctrl.nudityMode, 'all');
+    expect(errMsg, contains('sidecar down'));
+
+    errMsg = null;
+    await ctrl.setPaddingSec(10);
+    expect(ctrl.paddingSec, 2);
+    expect(errMsg, contains('sidecar down'));
+
+    ctrl.dispose();
+    fakePlayer.fakeStreams.close();
   });
 }

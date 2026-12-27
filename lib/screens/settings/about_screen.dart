@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:plezy/widgets/app_icon.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/settings_section.dart';
 import '../../i18n/strings.g.dart';
 import '../../theme/mono_tokens.dart';
 import '../../utils/app_version.dart';
+import '../../veilmode/veilmode_brand.dart';
 import 'licenses_screen.dart';
 
 class AboutScreen extends StatelessWidget {
@@ -16,8 +19,6 @@ class AboutScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appName = t.app.title;
-
     return FutureBuilder<AppVersion>(
       future: _appVersionFuture,
       builder: (context, snapshot) {
@@ -33,9 +34,9 @@ class AboutScreen extends StatelessWidget {
                     child: Column(
                       children: [
                         const SizedBox(height: 24),
-                        Image.asset('assets/plezy.png', width: 80, height: 80),
+                        SvgPicture.asset(veilModeLogoSvgAsset, width: 84, height: 84),
                         const SizedBox(height: 16),
-                        Text(appName, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: .bold)),
+                        Text(veilModeAppName, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: .bold)),
                         const SizedBox(height: 8),
                         Text(
                           // Blank while loading or when the platform can't report it; the line keeps its height.
@@ -44,7 +45,7 @@ class AboutScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 24),
                         Text(
-                          t.about.appDescription,
+                          veilModeDescription,
                           style: Theme.of(context).textTheme.bodyLarge,
                           textAlign: TextAlign.center,
                         ),
@@ -57,6 +58,20 @@ class AboutScreen extends StatelessWidget {
                   SettingsGroup(
                     margin: EdgeInsets.zero,
                     children: [
+                      FocusableListTile(
+                        leading: const AppIcon(Symbols.code_rounded, fill: 1),
+                        title: const Text(veilModeUpstreamCreditTitle),
+                        subtitle: const Text(veilModeUpstreamCreditBody),
+                        trailing: const AppIcon(Symbols.open_in_new_rounded, fill: 1),
+                        onTap: () async {
+                          try {
+                            await launchUrl(
+                              Uri.parse(veilModeUpstreamUrl),
+                              mode: LaunchMode.externalApplication,
+                            );
+                          } catch (_) {}
+                        },
+                      ),
                       FocusableListTile(
                         leading: const AppIcon(Symbols.description_rounded, fill: 1),
                         title: Text(t.about.openSourceLicenses),

@@ -361,5 +361,43 @@ void main() {
       expect(resolveSceneRecapText('', 'nudity'), 'Brief nudity skipped.');
       expect(resolveSceneRecapText(null, 'nudity'), 'Brief nudity skipped.');
     });
+
+    test('preSkipLeadMs starts auto-skip transition early before startMs, not in preview mode', () {
+      final ranges = [_range('r1', 60_000, 90_000)];
+
+      final at59499 = evaluateScenePosition(
+        ranges: ranges,
+        posMs: 59_499,
+        leadWarningSec: 3,
+        autoSkipEnabled: true,
+        skippedRangeIds: const {},
+        recapPauseActive: false,
+        preSkipLeadMs: 500,
+      );
+      expect(at59499.kind, VeilModeSceneTickActionKind.warnUpcoming);
+
+      final at59500 = evaluateScenePosition(
+        ranges: ranges,
+        posMs: 59_500,
+        leadWarningSec: 3,
+        autoSkipEnabled: true,
+        skippedRangeIds: const {},
+        recapPauseActive: false,
+        preSkipLeadMs: 500,
+      );
+      expect(at59500.kind, VeilModeSceneTickActionKind.enterRange);
+      expect(at59500.range?.rangeId, 'r1');
+
+      final previewAt59700 = evaluateScenePosition(
+        ranges: ranges,
+        posMs: 59_700,
+        leadWarningSec: 3,
+        autoSkipEnabled: false,
+        skippedRangeIds: const {},
+        recapPauseActive: false,
+        preSkipLeadMs: 500,
+      );
+      expect(previewAt59700.kind, VeilModeSceneTickActionKind.warnUpcoming);
+    });
   });
 }

@@ -136,6 +136,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final controller = FamvidFilterController(
       sidecarUrl: sidecarUrl,
       plexToken: plexToken,
+      plexAccountToken: mediaClient.plexAccountToken,
       ratingKey: metadata.id,
       profileId: profileId,
       filterRules: rules.toSidecarJson(),
@@ -167,6 +168,9 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final plexToken = mediaClient.config.token;
     if (plexToken == null || plexToken.isEmpty) return false;
     if (!settingsService.read(SettingsService.veilModeSceneDetectionEnabled)) return false;
+    final skipSex = settingsService.read(SettingsService.veilModeSceneSkipSex);
+    final nudityMode = settingsService.read(SettingsService.veilModeSceneNudityMode);
+    if (!skipSex && nudityMode == 'off') return false;
     return settingsService.read(SettingsService.famvidSidecarUrl).trim().isNotEmpty;
   }
 
@@ -222,6 +226,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final controller = VeilModeSceneController(
       sidecarUrl: sidecarUrl,
       plexToken: plexToken,
+      plexAccountToken: mediaClient.plexAccountToken,
       ratingKey: metadata.id,
       player: currentPlayer,
       initiallyEnabled: initiallyEnabled,

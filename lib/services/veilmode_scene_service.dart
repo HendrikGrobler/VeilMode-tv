@@ -104,10 +104,15 @@ int computeSceneCountdownSec(int targetMs, int posMs) {
   return ((remainingMs + 999) ~/ 1000).clamp(1, 36000);
 }
 
+/// Default pre-skip fade lead time (ms) so the visual/audio fade completes at
+/// the skip boundary instead of exposing the beginning of a flagged scene.
+const int kAutoSkipPreFadeLeadMs = 500;
+
 /// Pure, deterministic timing evaluator shared by playback ticks and unit tests.
 /// Handles:
 /// - Suppressing upcoming warnings while paused on a recap card
 /// - Ignoring already-skipped ranges when auto-skip is enabled
+/// - Starting auto-skip transitions early when [preSkipLeadMs] > 0
 /// - Clamping opening-scene warnings (e.g. scene at 0:02 with 3s lead -> 2s/2s)
 /// - Live range expansion backward (warning -> immediate enter) or forward/removal (warning -> none)
 VeilModeSceneTickEvaluation evaluateScenePosition({
@@ -117,6 +122,7 @@ VeilModeSceneTickEvaluation evaluateScenePosition({
   required bool autoSkipEnabled,
   required Set<String> skippedRangeIds,
   required bool recapPauseActive,
+  int preSkipLeadMs = 0,
 }) {
   if (recapPauseActive) return const VeilModeSceneTickEvaluation.none();
 
@@ -126,6 +132,22 @@ VeilModeSceneTickEvaluation evaluateScenePosition({
         continue;
       }
       return VeilModeSceneTickEvaluation.enterRange(r);
+    }
+  }
+
+  if (autoSkipEnabled && preSkipLeadMs > 0) {
+    VeilModeSceneRange? impending;
+    for (final r in ranges) {
+      if (posMs >= r.startMs) continue;
+      if (skippedRangeIds.contains(r.rangeId)) continue;
+      if (r.startMs - posMs <= preSkipLeadMs) {
+        if (impending == null || r.startMs < impending.startMs) {
+          impending = r;
+        }
+      }
+    }
+    if (impending != null) {
+      return VeilModeSceneTickEvaluation.enterRange(impending);
     }
   }
 
@@ -335,9 +357,11 @@ class VeilModeSceneDebugState {
 /// without seeking playback.
 class VeilModeSceneController extends ChangeNotifier {
   static const int _maxReconnectAttempts = 5;
+  static const int _maxAutoSkipRetries = 2;
 
   final String sidecarBaseUrl;
   final String plexToken;
+  final String? plexAccountToken;
   final String ratingKey;
   final Player player;
   final bool _initiallyEnabled;
@@ -367,6 +391,7 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _includeConnectedK;
   final int _leadWarningSec;
   bool _skipInProgress = false;
+  bool _inFadeOutRestore = false;
   bool _recapPauseActive = false;
   int _recapPauseRemainingSec = 0;
   int _recapPauseTotalSec = 0;
@@ -377,6 +402,8 @@ class VeilModeSceneController extends ChangeNotifier {
   double? _preFadeVolume;
   int _transitionToken = 0;
   final Set<String> _skippedRangeIds = <String>{};
+  final Map<String, int> _failedSkipAttempts = <String, int>{};
+  final Map<String, DateTime> _failedSkipCooldownUntil = <String, DateTime>{};
 
   final bool _devModeEnabled;
   bool _debugHudEnabled;
@@ -409,6 +436,7 @@ class VeilModeSceneController extends ChangeNotifier {
   VeilModeSceneController({
     required String sidecarUrl,
     required this.plexToken,
+    this.plexAccountToken,
     required this.ratingKey,
     required this.player,
     required bool initiallyEnabled,
@@ -493,6 +521,8 @@ class VeilModeSceneController extends ChangeNotifier {
       _restoreTransitionImmediate();
       _cancelRecapPause(resumePlayback: false);
       _skippedRangeIds.clear();
+      _failedSkipAttempts.clear();
+      _failedSkipCooldownUntil.clear();
       _lastTickPosMs = null;
     } else {
       _activeRangeId = null;
@@ -511,82 +541,131 @@ class VeilModeSceneController extends ChangeNotifier {
 
   Future<void> setSkipSex(bool enabled) async {
     if (_disposed || _skipSex == enabled) return;
+    final prev = _skipSex;
     _skipSex = enabled;
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     notifyListeners();
     final id = _sessionId;
+    final gen = _requestGeneration;
     if (id != null && _enabled) {
-      await _patchSettings(id, _requestGeneration, {
+      final ok = await _patchSettings(id, gen, {
         'enabledCategories': _enabledCategoriesList(),
       });
+      if (!ok && !_disposed && gen == _requestGeneration) {
+        _skipSex = prev;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> setNudityMode(String mode) async {
     final normalized = _normalizeNudityMode(mode);
     if (_disposed || _nudityMode == normalized) return;
+    final prev = _nudityMode;
     _nudityMode = normalized;
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     notifyListeners();
     final id = _sessionId;
+    final gen = _requestGeneration;
     if (id != null && _enabled) {
-      await _patchSettings(id, _requestGeneration, {
+      final ok = await _patchSettings(id, gen, {
         'enabledCategories': _enabledCategoriesList(),
         'nudityMode': normalized,
       });
+      if (!ok && !_disposed && gen == _requestGeneration) {
+        _nudityMode = prev;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> setPaddingSec(int seconds) async {
     final clamped = seconds.clamp(0, 30);
     if (_disposed || _paddingSec == clamped) return;
+    final prev = _paddingSec;
     _paddingSec = clamped;
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     notifyListeners();
     final id = _sessionId;
+    final gen = _requestGeneration;
     if (id != null && _enabled) {
-      await _patchSettings(id, _requestGeneration, {'paddingSec': clamped});
+      final ok = await _patchSettings(id, gen, {'paddingSec': clamped});
+      if (!ok && !_disposed && gen == _requestGeneration) {
+        _paddingSec = prev;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> setBridgeGapSec(int seconds) async {
     final clamped = seconds.clamp(0, 60);
     if (_disposed || _bridgeGapSec == clamped) return;
+    final prev = _bridgeGapSec;
     _bridgeGapSec = clamped;
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     _lastTickPosMs = null;
     notifyListeners();
     final id = _sessionId;
+    final gen = _requestGeneration;
     if (id != null && _enabled) {
-      await _patchSettings(id, _requestGeneration, {'bridgeGapSec': clamped});
+      final ok = await _patchSettings(id, gen, {'bridgeGapSec': clamped});
+      if (!ok && !_disposed && gen == _requestGeneration) {
+        _bridgeGapSec = prev;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> setIncludeConnectedK(bool enabled) async {
     if (_disposed || _includeConnectedK == enabled) return;
+    final prev = _includeConnectedK;
     _includeConnectedK = enabled;
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     _lastTickPosMs = null;
     notifyListeners();
     final id = _sessionId;
+    final gen = _requestGeneration;
     if (id != null && _enabled) {
-      await _patchSettings(id, _requestGeneration, {'includeConnectedK': enabled});
+      final ok = await _patchSettings(id, gen, {'includeConnectedK': enabled});
+      if (!ok && !_disposed && gen == _requestGeneration) {
+        _includeConnectedK = prev;
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> _patchSettings(String sessionId, int generation, Map<String, Object?> patch) async {
+  Map<String, String> _authHeaders({bool json = false}) {
+    final headers = <String, String>{'X-Plex-Token': plexToken};
+    final account = plexAccountToken?.trim();
+    if (account != null && account.isNotEmpty) {
+      headers['X-Plex-Account-Token'] = account;
+    }
+    if (json) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return headers;
+  }
+
+  Future<bool> _patchSettings(String sessionId, int generation, Map<String, Object?> patch) async {
     try {
       final res = await _httpClient
           .patch(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/settings'),
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Plex-Token': plexToken,
-            },
+            headers: _authHeaders(json: true),
             body: jsonEncode(patch),
           )
           .timeout(const Duration(seconds: 5));
-      if (_disposed || generation != _requestGeneration) return;
+      if (_disposed || generation != _requestGeneration) return true;
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final decoded = _tryDecodeMap(res.body);
         if (decoded != null && decoded.containsKey('ranges')) {
@@ -596,9 +675,22 @@ class VeilModeSceneController extends ChangeNotifier {
           }
           notifyListeners();
         }
+        return true;
       }
+      final decoded = _tryDecodeMap(res.body);
+      final msg = decoded?['message'] as String?;
+      appLogger.w('[VeilModeScene] Settings patch rejected: ${res.statusCode} ${msg ?? res.body}');
+      onError?.call(
+        msg != null && msg.isNotEmpty
+            ? 'Could not update scene settings: $msg'
+            : 'Could not update scene settings on sidecar (${res.statusCode}).',
+      );
+      return false;
     } catch (e) {
-      appLogger.d('[VeilModeScene] Settings patch failed: $e');
+      if (_disposed || generation != _requestGeneration) return true;
+      appLogger.w('[VeilModeScene] Settings patch failed: $e');
+      onError?.call('Could not update scene settings on sidecar.');
+      return false;
     }
   }
 
@@ -791,10 +883,7 @@ class VeilModeSceneController extends ChangeNotifier {
       final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session'),
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Plex-Token': plexToken,
-            },
+            headers: _authHeaders(json: true),
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 25));
@@ -990,6 +1079,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
   void _restoreTransitionImmediate() {
     _transitionToken += 1;
+    _inFadeOutRestore = false;
     _transitionScrimOpacity = 0.0;
     _transitionScrimDuration = Duration.zero;
     final saved = _preFadeVolume;
@@ -1002,20 +1092,29 @@ class VeilModeSceneController extends ChangeNotifier {
   }
 
   Future<void> _fadeOutFromRecap(int token) async {
-    final targetVol = _preFadeVolume;
-    _preFadeVolume = null;
-    _setScrim(0.0, const Duration(milliseconds: 420));
-    final futures = <Future<void>>[
-      Future<void>.delayed(const Duration(milliseconds: 420)),
-      if (targetVol != null)
-        _rampAudioVolume(
-          from: 0.0,
-          to: targetVol,
-          duration: const Duration(milliseconds: 400),
-          token: token,
-        ),
-    ];
-    await Future.wait(futures);
+    _inFadeOutRestore = true;
+    try {
+      final targetVol = _preFadeVolume;
+      _setScrim(0.0, const Duration(milliseconds: 420));
+      final futures = <Future<void>>[
+        Future<void>.delayed(const Duration(milliseconds: 420)),
+        if (targetVol != null)
+          _rampAudioVolume(
+            from: 0.0,
+            to: targetVol,
+            duration: const Duration(milliseconds: 400),
+            token: token,
+          ),
+      ];
+      await Future.wait(futures);
+      if (!_disposed && token == _transitionToken) {
+        _preFadeVolume = null;
+      }
+    } finally {
+      if (token == _transitionToken) {
+        _inFadeOutRestore = false;
+      }
+    }
   }
 
   void _cancelRecapPause({required bool resumePlayback}) {
@@ -1051,12 +1150,14 @@ class VeilModeSceneController extends ChangeNotifier {
   /// Debounced seek notification so the sidecar cancels obsolete jobs and prioritizes the new playhead.
   void notifySeek(Duration position) {
     if (_disposed || !_enabled || _sessionId == null) return;
-    if (_skipInProgress) return;
+    if (_skipInProgress && !_inFadeOutRestore) return;
 
     _lastTickPosMs = null;
     _restoreTransitionImmediate();
     _cancelRecapPause(resumePlayback: false);
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     _activeRangeId = null;
     _activeRange = null;
     _startToInSceneTimer?.cancel();
@@ -1081,7 +1182,6 @@ class VeilModeSceneController extends ChangeNotifier {
   Future<void> _executeAutoSkip(VeilModeSceneRange match) async {
     if (_disposed || !_enabled || _skipInProgress) return;
     _skipInProgress = true;
-    _skippedRangeIds.add(match.rangeId);
     _activeRangeId = null;
     _activeRange = null;
     _startToInSceneTimer?.cancel();
@@ -1093,6 +1193,8 @@ class VeilModeSceneController extends ChangeNotifier {
 
     final token = ++_transitionToken;
     final wasPlaying = player.state.playing;
+    final curPosMs = player.currentPosition.inMilliseconds;
+    final alreadyInside = curPosMs >= match.startMs;
     final durMs = player.state.duration.inMilliseconds;
     final targetMs = durMs > 0
         ? (match.endMs + 250).clamp(0, durMs)
@@ -1107,32 +1209,55 @@ class VeilModeSceneController extends ChangeNotifier {
     }
 
     var enteredRecapPause = false;
+    var seekSucceeded = false;
     try {
-      // Phase 1: Fade video to black and ramp audio down before seeking.
-      if (wasPlaying) {
-        final origVol = _preFadeVolume ?? player.state.volume;
-        _preFadeVolume = origVol;
-        _setScrim(1.0, const Duration(milliseconds: 420));
-        await Future.wait([
-          Future<void>.delayed(const Duration(milliseconds: 420)),
-          _rampAudioVolume(
-            from: origVol,
-            to: 0.0,
-            duration: const Duration(milliseconds: 390),
-            token: token,
-          ),
-        ]);
+      // Phase 1: Obscure & mute immediately if already inside the scene (#1);
+      // otherwise time the fade to finish right at match.startMs.
+      final origVol = _preFadeVolume ?? player.state.volume;
+      _preFadeVolume = origVol;
+
+      if (alreadyInside) {
+        _setScrim(1.0, Duration.zero);
+        try {
+          await player.setVolume(0.0);
+        } catch (e) {
+          appLogger.d('[VeilModeScene] Immediate mute failed: $e');
+        }
+      } else if (wasPlaying) {
+        final leadMs = (match.startMs - curPosMs).clamp(0, 420);
+        if (leadMs < 120) {
+          _setScrim(1.0, Duration.zero);
+          try {
+            await player.setVolume(0.0);
+          } catch (e) {
+            appLogger.d('[VeilModeScene] Immediate mute failed: $e');
+          }
+        } else {
+          _setScrim(1.0, Duration(milliseconds: leadMs));
+          await Future.wait([
+            Future<void>.delayed(Duration(milliseconds: leadMs)),
+            _rampAudioVolume(
+              from: origVol,
+              to: 0.0,
+              duration: Duration(milliseconds: math.max(50, leadMs - 30)),
+              token: token,
+            ),
+          ]);
+        }
       } else {
-        _setScrim(1.0, const Duration(milliseconds: 220));
-        await Future<void>.delayed(const Duration(milliseconds: 220));
+        _setScrim(1.0, Duration.zero);
       }
       if (_disposed || !_enabled || token != _transitionToken) {
         if (token == _transitionToken) _restoreTransitionImmediate();
         return;
       }
 
-      // Phase 2: Seek while hidden behind black & muted.
+      // Phase 2: Seek while hidden behind black & muted; mark skipped only after success (#3).
       await player.seek(Duration(milliseconds: targetMs));
+      seekSucceeded = true;
+      _skippedRangeIds.add(match.rangeId);
+      _failedSkipAttempts.remove(match.rangeId);
+      _failedSkipCooldownUntil.remove(match.rangeId);
       if (_disposed || !_enabled || token != _transitionToken) {
         if (token == _transitionToken) _restoreTransitionImmediate();
         return;
@@ -1229,6 +1354,18 @@ class VeilModeSceneController extends ChangeNotifier {
       }
     } catch (e) {
       appLogger.w('[VeilModeScene] Auto-skip failed: $e');
+      if (!seekSucceeded) {
+        final attempts = (_failedSkipAttempts[match.rangeId] ?? 0) + 1;
+        _failedSkipAttempts[match.rangeId] = attempts;
+        _failedSkipCooldownUntil[match.rangeId] = DateTime.now().add(const Duration(seconds: 1));
+        if (attempts > _maxAutoSkipRetries) {
+          onError?.call('Auto-skip failed — could not seek past flagged scene.');
+          _showDegradedBanner(
+            title: 'Auto-skip failed',
+            summary: 'Could not seek past flagged scene.',
+          );
+        }
+      }
       if (!enteredRecapPause && token == _transitionToken) {
         _restoreTransitionImmediate();
       }
@@ -1281,6 +1418,7 @@ class VeilModeSceneController extends ChangeNotifier {
       autoSkipEnabled: _autoSkipEnabled,
       skippedRangeIds: _skippedRangeIds,
       recapPauseActive: _recapPauseActive,
+      preSkipLeadMs: (_autoSkipEnabled && player.state.playing) ? kAutoSkipPreFadeLeadMs : 0,
     );
 
     if (eval.kind == VeilModeSceneTickActionKind.warnUpcoming) {
@@ -1329,6 +1467,12 @@ class VeilModeSceneController extends ChangeNotifier {
 
     if (_autoSkipEnabled) {
       if (match != null && !_skipInProgress) {
+        final attempts = _failedSkipAttempts[match.rangeId] ?? 0;
+        final cooldownUntil = _failedSkipCooldownUntil[match.rangeId];
+        final coolingDown = cooldownUntil != null && DateTime.now().isBefore(cooldownUntil);
+        if (attempts > _maxAutoSkipRetries || coolingDown) {
+          return;
+        }
         if (_bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
           _bannerState = null;
         }
@@ -1432,10 +1576,7 @@ class VeilModeSceneController extends ChangeNotifier {
       final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/progress'),
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Plex-Token': plexToken,
-            },
+            headers: _authHeaders(json: true),
             body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
           )
           .timeout(const Duration(seconds: 5));
@@ -1459,10 +1600,7 @@ class VeilModeSceneController extends ChangeNotifier {
       final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/seek'),
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Plex-Token': plexToken,
-            },
+            headers: _authHeaders(json: true),
             body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
           )
           .timeout(const Duration(seconds: 5));
@@ -1494,7 +1632,7 @@ class VeilModeSceneController extends ChangeNotifier {
       Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/stream'),
     );
     request.headers['Accept'] = 'text/event-stream';
-    request.headers['X-Plex-Token'] = plexToken;
+    request.headers.addAll(_authHeaders());
 
     unawaited(() async {
       try {
@@ -1710,6 +1848,8 @@ class VeilModeSceneController extends ChangeNotifier {
     _recapPauseRange = null;
     _recapPauseStartedAt = null;
     _skippedRangeIds.clear();
+    _failedSkipAttempts.clear();
+    _failedSkipCooldownUntil.clear();
     _lastTickPosMs = null;
     _restoreTransitionImmediate();
 
@@ -1740,7 +1880,7 @@ class VeilModeSceneController extends ChangeNotifier {
       final res = await _httpClient
           .get(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/debug'),
-            headers: {'X-Plex-Token': plexToken},
+            headers: _authHeaders(),
           )
           .timeout(const Duration(seconds: 5));
       if (_disposed || generation != _requestGeneration || res.statusCode != 200) return;
@@ -1762,7 +1902,7 @@ class VeilModeSceneController extends ChangeNotifier {
       await deleteClient
           .delete(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId'),
-            headers: {'X-Plex-Token': plexToken},
+            headers: _authHeaders(),
           )
           .timeout(const Duration(seconds: 5));
     } catch (e) {
@@ -1775,10 +1915,10 @@ class VeilModeSceneController extends ChangeNotifier {
   @override
   void dispose() {
     if (_disposed) return;
+    _restoreTransitionImmediate();
     _disposed = true;
     ++_requestGeneration;
     _pausedForInit = false;
-    _restoreTransitionImmediate();
     _completeOpeningGate();
     unawaited(_teardownActiveSession());
     _httpClient.close();
