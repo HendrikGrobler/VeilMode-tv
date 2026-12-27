@@ -422,8 +422,8 @@ class VeilModeSceneController extends ChangeNotifier {
   final int _leadWarningSec;
   bool _skipInProgress = false;
   int? _activeSkipToken;
-  bool _issuingInternalSeek = false;
   bool _skipFailurePaused = false;
+  bool _skipFailureSawPaused = false;
   DateTime? _skipFailurePausedAt;
   VeilModeSceneRange? _skipFailureRange;
   bool _recapPauseActive = false;
@@ -686,11 +686,15 @@ class VeilModeSceneController extends ChangeNotifier {
 
   Future<bool> _patchSettings(String sessionId, int generation, Map<String, Object?> patch) async {
     try {
+      final body = <String, Object?>{
+        ...patch,
+        'positionSec': math.max(0, player.currentPosition.inSeconds),
+      };
       final res = await _httpClient
           .patch(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/settings'),
             headers: _authHeaders(json: true),
-            body: jsonEncode(patch),
+            body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 5));
       if (_disposed || generation != _requestGeneration) return true;
@@ -703,16 +707,12 @@ class VeilModeSceneController extends ChangeNotifier {
             shouldNotify = true;
           }
           if (decoded.containsKey('gateSkipped') || decoded.containsKey('gatePending')) {
-            final wasGateSkipped = _gateSkipped;
             final nextGatePending = decoded['gatePending'] == true;
             final nextGateSkipped = decoded['gateSkipped'] == true && !nextGatePending;
             _gateSkipped = nextGateSkipped;
             shouldNotify = true;
             if (!nextGateSkipped) {
               _ensureLiveSubscriptions(sessionId, generation);
-              if (wasGateSkipped) {
-                unawaited(_sendProgress(sessionId, player.currentPosition.inSeconds));
-              }
             } else {
               _stopLiveSubscriptions();
             }
@@ -1107,6 +1107,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
   void _clearSkipFailurePause({required bool restoreTransition}) {
     _skipFailurePaused = false;
+    _skipFailureSawPaused = false;
     _skipFailurePausedAt = null;
     _skipFailureRange = null;
     if (_bannerState?.kind == VeilModeSceneBannerKind.skipFailedPause) {
@@ -1136,16 +1137,22 @@ class VeilModeSceneController extends ChangeNotifier {
   }
 
   void _onPlayingChanged(bool isPlaying) {
-    if (_disposed || !isPlaying) return;
+    if (_disposed) return;
     if (_skipFailurePaused) {
+      if (!isPlaying) {
+        _skipFailureSawPaused = true;
+        return;
+      }
       final started = _skipFailurePausedAt;
-      if (started != null && DateTime.now().difference(started) < skipFailureResumeDebounce) {
+      if (!_skipFailureSawPaused &&
+          started != null &&
+          DateTime.now().difference(started) < skipFailureResumeDebounce) {
         return;
       }
       continueAfterSkipFailure(resumePlayback: false);
       return;
     }
-    if (!_recapPauseActive) return;
+    if (!isPlaying || !_recapPauseActive) return;
     final started = _recapPauseStartedAt;
     if (started != null && DateTime.now().difference(started) < const Duration(milliseconds: 500)) {
       return;
@@ -1185,8 +1192,10 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
-  void _restoreTransitionImmediate() {
+  void _restoreTransitionImmediate({bool notify = true}) {
     _transitionToken += 1;
+    final scrimChanged =
+        _transitionScrimOpacity != 0.0 || _transitionScrimDuration != Duration.zero;
     _transitionScrimOpacity = 0.0;
     _transitionScrimDuration = Duration.zero;
     final saved = _preFadeVolume;
@@ -1195,6 +1204,9 @@ class VeilModeSceneController extends ChangeNotifier {
       unawaited(player.setVolume(saved).catchError((Object e) {
         appLogger.d('[VeilModeScene] Immediate volume restore failed: $e');
       }));
+    }
+    if (notify && !_disposed && scrimChanged) {
+      notifyListeners();
     }
   }
 
@@ -1250,7 +1262,6 @@ class VeilModeSceneController extends ChangeNotifier {
   /// Debounced seek notification so the sidecar cancels obsolete jobs and prioritizes the new playhead.
   void notifySeek(Duration position) {
     if (_disposed || !_enabled || _sessionId == null) return;
-    if (_issuingInternalSeek) return;
 
     _lastTickPosMs = null;
     _skipInProgress = false;
@@ -1363,7 +1374,6 @@ class VeilModeSceneController extends ChangeNotifier {
           if (token == _transitionToken) _restoreTransitionImmediate();
           return;
         }
-        _issuingInternalSeek = true;
         try {
           await player.seek(Duration(milliseconds: targetMs));
           seekSucceeded = true;
@@ -1373,8 +1383,6 @@ class VeilModeSceneController extends ChangeNotifier {
           if (attempt < _maxAutoSkipRetries) {
             await Future<void>.delayed(autoSkipRetryDelay);
           }
-        } finally {
-          _issuingInternalSeek = false;
         }
       }
 
@@ -1394,6 +1402,7 @@ class VeilModeSceneController extends ChangeNotifier {
         }
         _setScrim(1.0, Duration.zero);
         _skipFailurePaused = true;
+        _skipFailureSawPaused = !player.state.playing;
         _skipFailurePausedAt = DateTime.now();
         _skipFailureRange = match;
         _bannerState = VeilModeSceneBannerState(
@@ -1773,14 +1782,22 @@ class VeilModeSceneController extends ChangeNotifier {
     request.headers.addAll(_authHeaders());
 
     unawaited(() async {
+      void releaseSseClient() {
+        if (identical(_sseClient, sseClient)) {
+          _sseClient = null;
+          _sseSubscription = null;
+        }
+        sseClient.close();
+      }
+
       try {
         final streamed = await sseClient.send(request);
         if (_disposed || !_enabled || generation != _requestGeneration) {
-          sseClient.close();
+          releaseSseClient();
           return;
         }
         if (streamed.statusCode == 404) {
-          sseClient.close();
+          releaseSseClient();
           appLogger.w('[VeilModeScene] SSE returned 404; recreating session');
           unawaited(_startSession(
             startPosition: player.currentPosition,
@@ -1792,7 +1809,7 @@ class VeilModeSceneController extends ChangeNotifier {
           return;
         }
         if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-          sseClient.close();
+          releaseSseClient();
           appLogger.w('[VeilModeScene] SSE stream error ${streamed.statusCode}');
           _scheduleReconnect(sessionId, generation);
           return;
@@ -1822,12 +1839,14 @@ class VeilModeSceneController extends ChangeNotifier {
             }
           },
           onError: (Object err) {
+            releaseSseClient();
             if (!_disposed && _enabled && generation == _requestGeneration) {
               appLogger.w('[VeilModeScene] SSE stream error: $err');
               _scheduleReconnect(sessionId, generation);
             }
           },
           onDone: () {
+            releaseSseClient();
             appLogger.d('[VeilModeScene] SSE stream closed for session $sessionId');
             if (!_disposed && _enabled && !_gateSkipped && generation == _requestGeneration) {
               _scheduleReconnect(sessionId, generation);
@@ -1836,6 +1855,7 @@ class VeilModeSceneController extends ChangeNotifier {
           cancelOnError: true,
         );
       } catch (e) {
+        releaseSseClient();
         if (!_disposed && _enabled && generation == _requestGeneration) {
           appLogger.w('[VeilModeScene] SSE connection failed: $e');
           _scheduleReconnect(sessionId, generation);
@@ -2053,7 +2073,7 @@ class VeilModeSceneController extends ChangeNotifier {
   @override
   void dispose() {
     if (_disposed) return;
-    _restoreTransitionImmediate();
+    _restoreTransitionImmediate(notify: false);
     _disposed = true;
     ++_requestGeneration;
     _pausedForInit = false;

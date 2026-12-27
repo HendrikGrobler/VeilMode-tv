@@ -38,9 +38,10 @@ extension _VideoPlayerSeekingMethods on VideoPlayerScreenState {
     if (!_isCurrentPlaybackGeneration(generation, currentPlayer) || !(isCurrent?.call() ?? true)) return;
     _nativeSeekDrain = Completer<void>();
     try {
+      // Cancel any pending scene auto-skip fade/retry before native seek starts.
+      _veilModeScene?.notifySeek(target);
       await currentPlayer.seek(target);
       _famvidFilter?.notifySeek(target);
-      _veilModeScene?.notifySeek(target);
     } finally {
       _nativeSeekDrain!.complete();
       _nativeSeekDrain = null;

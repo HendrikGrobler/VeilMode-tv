@@ -609,7 +609,6 @@ void main() {
       initialAutoSkipEnabled: true,
       initialPauseForRecap: false,
       autoSkipRetryDelay: const Duration(milliseconds: 10),
-      skipFailureResumeDebounce: Duration.zero,
       httpClient: mockClient,
       onError: (m) => errMsg = m,
     );
@@ -638,8 +637,11 @@ void main() {
     expect(fakePlayer.volumeState, 0.0);
     expect(errMsg, contains('Auto-skip failed'));
 
-    // Explicit user continue restores volume & scrim, resumes playback, and avoids re-trapping.
-    ctrl.continueAfterSkipFailure();
+    // Pressing Play immediately (20ms, inside default 500ms debounce) clears pause,
+    // restores audio/scrim, and avoids leaving silent playback behind a black screen (#5).
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    fakePlayer.playingState = true;
+    fakePlayer.fakeStreams.playingCtrl.add(true);
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(ctrl.skipFailurePaused, isFalse);
     expect(ctrl.bannerState, isNull);
@@ -774,9 +776,10 @@ void main() {
     fakePlayer.fakeStreams.close();
   });
 
-  test('Finding #6: activating a previously skipped gate opens SSE and receives live updates', () async {
-    final fakePlayer = _FakePlayer()..posState = const Duration(seconds: 5);
+  test('Finding #6: activating a previously skipped gate opens SSE with positionSec and receives live updates', () async {
+    final fakePlayer = _FakePlayer()..posState = const Duration(seconds: 720);
     var sseOpens = 0;
+    int? patchedPosSec;
     final ssePayload = StreamController<List<int>>();
     addTearDown(() => ssePayload.close());
 
@@ -803,6 +806,8 @@ void main() {
         );
       }
       if (request.url.path.endsWith('/settings')) {
+        final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+        patchedPosSec = (decoded['positionSec'] as num?)?.toInt();
         return http.Response(
           jsonEncode({
             'ok': true,
@@ -829,11 +834,12 @@ void main() {
       sseClientFactory: () => sseClient,
     );
 
-    await ctrl.initializeIfEnabled(startPosition: const Duration(seconds: 5));
+    await ctrl.initializeIfEnabled(startPosition: const Duration(seconds: 720));
     expect(sseOpens, 0);
 
     await ctrl.setNudityMode('all');
     await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(patchedPosSec, 720);
     expect(sseOpens, 1);
 
     ssePayload.add(utf8.encode(
@@ -843,6 +849,79 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(ctrl.ranges.length, 1);
     expect(ctrl.ranges.first.rangeId, 'live-1');
+
+    ctrl.dispose();
+    fakePlayer.fakeStreams.close();
+  });
+
+  test('Review #6: stale SSE client reference is cleared on error so settings activation can reconnect', () async {
+    final fakePlayer = _FakePlayer()..posState = const Duration(seconds: 10);
+    var sseOpens = 0;
+    final ssePayload = StreamController<List<int>>();
+    addTearDown(() => ssePayload.close());
+
+    final ctrl = VeilModeSceneController(
+      sidecarUrl: 'https://scene.example.com',
+      plexToken: 'tok',
+      ratingKey: '1',
+      player: fakePlayer,
+      initiallyEnabled: true,
+      initialSkipSex: true,
+      initialNudityMode: 'off',
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/v1/scene/session') {
+          return http.Response(
+            jsonEncode({
+              'sessionId': 's-stale-sse',
+              'openingGateReady': true,
+              'gateSkipped': false,
+              'ranges': [],
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/settings')) {
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'ranges': [],
+              'gateSkipped': false,
+              'gatePending': false,
+              'openingGateReady': true,
+            }),
+            200,
+          );
+        }
+        return http.Response('{"ok":true}', 200);
+      }),
+      sseClientFactory: () => MockClient.streaming((request, _) async {
+        sseOpens += 1;
+        if (sseOpens == 1) {
+          return http.StreamedResponse(const Stream.empty(), 500);
+        }
+        return http.StreamedResponse(ssePayload.stream, 200, headers: {
+          'content-type': 'text/event-stream',
+        });
+      }),
+    );
+
+    await ctrl.initializeIfEnabled(startPosition: const Duration(seconds: 10));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(sseOpens, 1);
+
+    // Wait past the 1s backoff; first failed client was released so reconnect opens #2 cleanly.
+    for (var i = 0; i < 30 && sseOpens < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(sseOpens, 2);
+
+    ssePayload.add(utf8.encode(
+      'event: scene_update\n'
+      'data: {"ranges":[{"rangeId":"rec-1","category":"nudity","startMs":20000,"endMs":35000,"rawStartMs":20000,"rawEndMs":35000}]}\n\n',
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(ctrl.ranges.length, 1);
+    expect(ctrl.ranges.first.rangeId, 'rec-1');
 
     ctrl.dispose();
     fakePlayer.fakeStreams.close();
@@ -910,14 +989,21 @@ void main() {
       httpClient: mockClient,
     );
 
+    final notifiedScrims = <double>[];
+    ctrl.addListener(() {
+      notifiedScrims.add(ctrl.transitionScrimOpacity);
+    });
+
     await ctrl.initializeIfEnabled(startPosition: const Duration(milliseconds: 59_600));
     // Wait briefly so Phase 1 fade-out is in progress (400ms media lead before startMs).
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(fakePlayer.seekCalls, isEmpty);
     expect(ctrl.transitionScrimOpacity, 1.0);
+    notifiedScrims.clear();
 
-    // User manually seeks away mid-fade!
+    // User manually seeks away mid-fade! Must emit listener notification with scrim=0.0 (#1).
     ctrl.notifySeek(const Duration(seconds: 120));
+    expect(notifiedScrims, contains(0.0));
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(ctrl.transitionScrimOpacity, 0.0);
     expect(fakePlayer.volumeState, 85.0);
