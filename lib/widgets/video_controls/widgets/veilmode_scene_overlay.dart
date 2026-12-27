@@ -66,6 +66,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
       VeilModeSceneBannerKind.skipEnd => Colors.greenAccent,
       VeilModeSceneBannerKind.skippedToast => Colors.tealAccent,
       VeilModeSceneBannerKind.recapPause => Colors.tealAccent,
+      VeilModeSceneBannerKind.skipFailedPause => Colors.orangeAccent,
       VeilModeSceneBannerKind.degraded => Colors.orangeAccent,
     };
 
@@ -78,6 +79,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
       VeilModeSceneBannerKind.skipEnd => Symbols.check_circle_rounded,
       VeilModeSceneBannerKind.skippedToast => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.recapPause => Symbols.fast_forward_rounded,
+      VeilModeSceneBannerKind.skipFailedPause => Symbols.error_outline_rounded,
       VeilModeSceneBannerKind.degraded => Symbols.error_outline_rounded,
     };
 
@@ -87,6 +89,10 @@ class VeilModeSceneOverlay extends StatelessWidget {
 
     if (state.kind == VeilModeSceneBannerKind.recapPause) {
       return _buildRecapPauseCard(context, state, accent, icon);
+    }
+
+    if (state.kind == VeilModeSceneBannerKind.skipFailedPause) {
+      return _buildSkipFailedPauseCard(context, state, accent, icon);
     }
 
     final maxWidth = math.min(560.0, MediaQuery.sizeOf(context).width * 0.88);
@@ -324,6 +330,114 @@ class VeilModeSceneOverlay extends StatelessWidget {
                     'Resuming in ${remaining}s · Press Play to resume now',
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.68),
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSkipFailedPauseCard(
+    BuildContext context,
+    VeilModeSceneBannerState state,
+    Color accent,
+    IconData icon,
+  ) {
+    final maxWidth = math.min(640.0, MediaQuery.sizeOf(context).width * 0.86);
+    final span = state.timeSpanLabel;
+    final cat = state.categoryLabel;
+    final summary = state.summary ?? '';
+
+    return Align(
+      alignment: Alignment.center,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: accent.withValues(alpha: 0.78), width: 1.5),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      AppIcon(icon, fill: 1, color: accent, size: 24),
+                      const SizedBox(width: 10),
+                      Text(
+                        state.title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (cat != null && cat.isNotEmpty) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            cat,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      if (span != null && span.isNotEmpty)
+                        Text(
+                          span,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.72),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (summary.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      summary,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        height: 1.38,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Text(
+                    'Press Play to continue · Seek manually to skip',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.72),
                       fontSize: 13,
                     ),
                   ),

@@ -399,5 +399,20 @@ void main() {
       );
       expect(previewAt59700.kind, VeilModeSceneTickActionKind.warnUpcoming);
     });
+
+    test('playback-rate helpers scale pre-skip lead and fade wall duration', () {
+      expect(computePreSkipLeadMediaMs(0.5), 250);
+      expect(computePreSkipLeadMediaMs(1.0), 500);
+      expect(computePreSkipLeadMediaMs(1.5), 750);
+      expect(computePreSkipLeadMediaMs(2.0), 1000);
+      expect(computePreSkipLeadMediaMs(0.0), 500);
+      expect(computePreSkipLeadMediaMs(double.nan), 500);
+
+      expect(computeAutoSkipFadeWallMs(remainingMediaMs: 400, playbackRate: 1.0), 400);
+      expect(computeAutoSkipFadeWallMs(remainingMediaMs: 400, playbackRate: 2.0), 200);
+      expect(computeAutoSkipFadeWallMs(remainingMediaMs: 900, playbackRate: 2.0), 420);
+      expect(computeAutoSkipFadeWallMs(remainingMediaMs: 200, playbackRate: 0.5), 400);
+      expect(computeAutoSkipFadeWallMs(remainingMediaMs: 0, playbackRate: 2.0), 0);
+    });
   });
 }

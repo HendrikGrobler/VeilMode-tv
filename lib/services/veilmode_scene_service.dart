@@ -54,6 +54,7 @@ enum VeilModeSceneBannerKind {
   skipEnd,
   skippedToast,
   recapPause,
+  skipFailedPause,
   reconnecting,
   degraded,
 }
@@ -107,6 +108,32 @@ int computeSceneCountdownSec(int targetMs, int posMs) {
 /// Default pre-skip fade lead time (ms) so the visual/audio fade completes at
 /// the skip boundary instead of exposing the beginning of a flagged scene.
 const int kAutoSkipPreFadeLeadMs = 500;
+
+/// Normalizes a player playback rate to a safe positive multiplier.
+double normalizeScenePlaybackRate(double rate) =>
+    (rate.isFinite && rate > 0) ? rate : 1.0;
+
+/// Converts the wall-clock pre-skip lead window into media milliseconds at [playbackRate].
+int computePreSkipLeadMediaMs(
+  double playbackRate, {
+  int baseWallLeadMs = kAutoSkipPreFadeLeadMs,
+}) {
+  return (baseWallLeadMs * normalizeScenePlaybackRate(playbackRate))
+      .round()
+      .clamp(100, 4000);
+}
+
+/// Converts remaining media time before a skip boundary into real wall-clock fade duration.
+int computeAutoSkipFadeWallMs({
+  required int remainingMediaMs,
+  required double playbackRate,
+  int maxWallFadeMs = 420,
+}) {
+  if (remainingMediaMs <= 0) return 0;
+  return (remainingMediaMs / normalizeScenePlaybackRate(playbackRate))
+      .round()
+      .clamp(0, maxWallFadeMs);
+}
 
 /// Pure, deterministic timing evaluator shared by playback ticks and unit tests.
 /// Handles:
@@ -357,7 +384,10 @@ class VeilModeSceneDebugState {
 /// without seeking playback.
 class VeilModeSceneController extends ChangeNotifier {
   static const int _maxReconnectAttempts = 5;
-  static const int _maxAutoSkipRetries = 2;
+  static const int _maxAutoSkipRetries = 3;
+  final Duration autoSkipRetryDelay;
+  final Duration skipFailureResumeDebounce;
+  final http.Client Function() _sseClientFactory;
 
   final String sidecarBaseUrl;
   final String plexToken;
@@ -391,7 +421,11 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _includeConnectedK;
   final int _leadWarningSec;
   bool _skipInProgress = false;
-  bool _inFadeOutRestore = false;
+  int? _activeSkipToken;
+  bool _issuingInternalSeek = false;
+  bool _skipFailurePaused = false;
+  DateTime? _skipFailurePausedAt;
+  VeilModeSceneRange? _skipFailureRange;
   bool _recapPauseActive = false;
   int _recapPauseRemainingSec = 0;
   int _recapPauseTotalSec = 0;
@@ -402,8 +436,6 @@ class VeilModeSceneController extends ChangeNotifier {
   double? _preFadeVolume;
   int _transitionToken = 0;
   final Set<String> _skippedRangeIds = <String>{};
-  final Map<String, int> _failedSkipAttempts = <String, int>{};
-  final Map<String, DateTime> _failedSkipCooldownUntil = <String, DateTime>{};
 
   final bool _devModeEnabled;
   bool _debugHudEnabled;
@@ -455,6 +487,9 @@ class VeilModeSceneController extends ChangeNotifier {
     bool initialBypassGate = false,
     this.onError,
     http.Client? httpClient,
+    http.Client Function()? sseClientFactory,
+    this.autoSkipRetryDelay = const Duration(milliseconds: 250),
+    this.skipFailureResumeDebounce = const Duration(milliseconds: 500),
   })  : sidecarBaseUrl = sidecarUrl.trim().replaceAll(RegExp(r'/+$'), ''),
         _initiallyEnabled = initiallyEnabled,
         _enabled = initiallyEnabled,
@@ -471,11 +506,13 @@ class VeilModeSceneController extends ChangeNotifier {
         _devModeEnabled = devModeEnabled,
         _debugHudEnabled = devModeEnabled && initialDebugHudEnabled,
         _bypassGate = devModeEnabled && initialBypassGate,
-        _httpClient = httpClient ?? http.Client();
+        _httpClient = httpClient ?? http.Client(),
+        _sseClientFactory = sseClientFactory ?? http.Client.new;
 
   bool get isEnabled => _enabled;
   bool get isInitializing => _isInitializing;
   bool get isReconnecting => _reconnecting;
+  bool get skipFailurePaused => _skipFailurePaused;
   bool get autoSkipEnabled => _autoSkipEnabled;
   bool get pauseForRecap => _pauseForRecap;
   int get bridgeGapSec => _bridgeGapSec;
@@ -518,11 +555,12 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_disposed || _autoSkipEnabled == enabled) return;
     _autoSkipEnabled = enabled;
     if (!enabled) {
+      _skipInProgress = false;
+      _activeSkipToken = null;
+      _clearSkipFailurePause(restoreTransition: false);
       _restoreTransitionImmediate();
       _cancelRecapPause(resumePlayback: false);
       _skippedRangeIds.clear();
-      _failedSkipAttempts.clear();
-      _failedSkipCooldownUntil.clear();
       _lastTickPosMs = null;
     } else {
       _activeRangeId = null;
@@ -544,8 +582,6 @@ class VeilModeSceneController extends ChangeNotifier {
     final prev = _skipSex;
     _skipSex = enabled;
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     notifyListeners();
     final id = _sessionId;
     final gen = _requestGeneration;
@@ -566,8 +602,6 @@ class VeilModeSceneController extends ChangeNotifier {
     final prev = _nudityMode;
     _nudityMode = normalized;
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     notifyListeners();
     final id = _sessionId;
     final gen = _requestGeneration;
@@ -589,8 +623,6 @@ class VeilModeSceneController extends ChangeNotifier {
     final prev = _paddingSec;
     _paddingSec = clamped;
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     notifyListeners();
     final id = _sessionId;
     final gen = _requestGeneration;
@@ -609,8 +641,6 @@ class VeilModeSceneController extends ChangeNotifier {
     final prev = _bridgeGapSec;
     _bridgeGapSec = clamped;
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     _lastTickPosMs = null;
     notifyListeners();
     final id = _sessionId;
@@ -629,8 +659,6 @@ class VeilModeSceneController extends ChangeNotifier {
     final prev = _includeConnectedK;
     _includeConnectedK = enabled;
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     _lastTickPosMs = null;
     notifyListeners();
     final id = _sessionId;
@@ -668,12 +696,33 @@ class VeilModeSceneController extends ChangeNotifier {
       if (_disposed || generation != _requestGeneration) return true;
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final decoded = _tryDecodeMap(res.body);
-        if (decoded != null && decoded.containsKey('ranges')) {
-          _ranges = _parseRanges(decoded['ranges']);
-          if (!_isInitializing && !_reconnecting) {
-            _onPositionTick(player.currentPosition);
+        if (decoded != null) {
+          var shouldNotify = false;
+          if (decoded.containsKey('ranges')) {
+            _ranges = _parseRanges(decoded['ranges']);
+            shouldNotify = true;
           }
-          notifyListeners();
+          if (decoded.containsKey('gateSkipped') || decoded.containsKey('gatePending')) {
+            final wasGateSkipped = _gateSkipped;
+            final nextGatePending = decoded['gatePending'] == true;
+            final nextGateSkipped = decoded['gateSkipped'] == true && !nextGatePending;
+            _gateSkipped = nextGateSkipped;
+            shouldNotify = true;
+            if (!nextGateSkipped) {
+              _ensureLiveSubscriptions(sessionId, generation);
+              if (wasGateSkipped) {
+                unawaited(_sendProgress(sessionId, player.currentPosition.inSeconds));
+              }
+            } else {
+              _stopLiveSubscriptions();
+            }
+          }
+          if (shouldNotify) {
+            if (!_isInitializing && !_reconnecting) {
+              _onPositionTick(player.currentPosition);
+            }
+            notifyListeners();
+          }
         }
         return true;
       }
@@ -935,15 +984,6 @@ class VeilModeSceneController extends ChangeNotifier {
       unawaited(_playingSubscription?.cancel());
       _playingSubscription = player.streams.playing.listen(_onPlayingChanged);
 
-      _progressTimer?.cancel();
-      if (!gateSkipped) {
-        _progressTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-          final id = _sessionId;
-          if (_disposed || !_enabled || id == null || gen != _requestGeneration) return;
-          unawaited(_sendProgress(id, player.currentPosition.inSeconds));
-        });
-      }
-
       if (openingGateReady) {
         _finishInit(gen, resumePlayback: true, degraded: degraded);
       }
@@ -953,7 +993,7 @@ class VeilModeSceneController extends ChangeNotifier {
       }
 
       if (!gateSkipped) {
-        _openSseStream(sessionId, gen);
+        _ensureLiveSubscriptions(sessionId, gen);
       }
     } catch (e) {
       if (_disposed || gen != _requestGeneration) {
@@ -1036,8 +1076,76 @@ class VeilModeSceneController extends ChangeNotifier {
     });
   }
 
+  void _ensureLiveSubscriptions(String sessionId, int generation) {
+    if (_disposed || !_enabled || _gateSkipped || generation != _requestGeneration) return;
+    if (_progressTimer == null) {
+      _progressTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        final id = _sessionId;
+        if (_disposed || !_enabled || _gateSkipped || id == null || generation != _requestGeneration) return;
+        unawaited(_sendProgress(id, player.currentPosition.inSeconds));
+      });
+    }
+    if (_sseSubscription == null &&
+        _sseClient == null &&
+        !(_reconnectTimer?.isActive ?? false)) {
+      _openSseStream(sessionId, generation);
+    }
+  }
+
+  void _stopLiveSubscriptions() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    final sseSub = _sseSubscription;
+    _sseSubscription = null;
+    if (sseSub != null) unawaited(sseSub.cancel());
+    _sseClient?.close();
+    _sseClient = null;
+    _reconnecting = false;
+  }
+
+  void _clearSkipFailurePause({required bool restoreTransition}) {
+    _skipFailurePaused = false;
+    _skipFailurePausedAt = null;
+    _skipFailureRange = null;
+    if (_bannerState?.kind == VeilModeSceneBannerKind.skipFailedPause) {
+      _bannerState = null;
+    }
+    if (restoreTransition) {
+      _restoreTransitionImmediate();
+    }
+  }
+
+  /// Explicitly clears a failed auto-skip pause, marks the scene skipped for this
+  /// session so playback does not re-trap immediately, restores audio/video, and
+  /// optionally resumes playback.
+  void continueAfterSkipFailure({bool resumePlayback = true}) {
+    if (_disposed || !_skipFailurePaused) return;
+    final failedRange = _skipFailureRange;
+    if (failedRange != null) {
+      _skippedRangeIds.add(failedRange.rangeId);
+    }
+    _clearSkipFailurePause(restoreTransition: true);
+    notifyListeners();
+    if (resumePlayback && !_disposed) {
+      unawaited(player.play().catchError((Object e) {
+        appLogger.d('[VeilModeScene] Resume after skip failure failed: $e');
+      }));
+    }
+  }
+
   void _onPlayingChanged(bool isPlaying) {
-    if (_disposed || !_recapPauseActive || !isPlaying) return;
+    if (_disposed || !isPlaying) return;
+    if (_skipFailurePaused) {
+      final started = _skipFailurePausedAt;
+      if (started != null && DateTime.now().difference(started) < skipFailureResumeDebounce) {
+        return;
+      }
+      continueAfterSkipFailure(resumePlayback: false);
+      return;
+    }
+    if (!_recapPauseActive) return;
     final started = _recapPauseStartedAt;
     if (started != null && DateTime.now().difference(started) < const Duration(milliseconds: 500)) {
       return;
@@ -1079,7 +1187,6 @@ class VeilModeSceneController extends ChangeNotifier {
 
   void _restoreTransitionImmediate() {
     _transitionToken += 1;
-    _inFadeOutRestore = false;
     _transitionScrimOpacity = 0.0;
     _transitionScrimDuration = Duration.zero;
     final saved = _preFadeVolume;
@@ -1092,28 +1199,21 @@ class VeilModeSceneController extends ChangeNotifier {
   }
 
   Future<void> _fadeOutFromRecap(int token) async {
-    _inFadeOutRestore = true;
-    try {
-      final targetVol = _preFadeVolume;
-      _setScrim(0.0, const Duration(milliseconds: 420));
-      final futures = <Future<void>>[
-        Future<void>.delayed(const Duration(milliseconds: 420)),
-        if (targetVol != null)
-          _rampAudioVolume(
-            from: 0.0,
-            to: targetVol,
-            duration: const Duration(milliseconds: 400),
-            token: token,
-          ),
-      ];
-      await Future.wait(futures);
-      if (!_disposed && token == _transitionToken) {
-        _preFadeVolume = null;
-      }
-    } finally {
-      if (token == _transitionToken) {
-        _inFadeOutRestore = false;
-      }
+    final targetVol = _preFadeVolume;
+    _setScrim(0.0, const Duration(milliseconds: 420));
+    final futures = <Future<void>>[
+      Future<void>.delayed(const Duration(milliseconds: 420)),
+      if (targetVol != null)
+        _rampAudioVolume(
+          from: 0.0,
+          to: targetVol,
+          duration: const Duration(milliseconds: 400),
+          token: token,
+        ),
+    ];
+    await Future.wait(futures);
+    if (!_disposed && token == _transitionToken) {
+      _preFadeVolume = null;
     }
   }
 
@@ -1150,14 +1250,15 @@ class VeilModeSceneController extends ChangeNotifier {
   /// Debounced seek notification so the sidecar cancels obsolete jobs and prioritizes the new playhead.
   void notifySeek(Duration position) {
     if (_disposed || !_enabled || _sessionId == null) return;
-    if (_skipInProgress && !_inFadeOutRestore) return;
+    if (_issuingInternalSeek) return;
 
     _lastTickPosMs = null;
+    _skipInProgress = false;
+    _activeSkipToken = null;
+    _clearSkipFailurePause(restoreTransition: false);
     _restoreTransitionImmediate();
     _cancelRecapPause(resumePlayback: false);
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     _activeRangeId = null;
     _activeRange = null;
     _startToInSceneTimer?.cancel();
@@ -1192,6 +1293,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _degradedToastTimer = null;
 
     final token = ++_transitionToken;
+    _activeSkipToken = token;
     final wasPlaying = player.state.playing;
     final curPosMs = player.currentPosition.inMilliseconds;
     final alreadyInside = curPosMs >= match.startMs;
@@ -1212,7 +1314,7 @@ class VeilModeSceneController extends ChangeNotifier {
     var seekSucceeded = false;
     try {
       // Phase 1: Obscure & mute immediately if already inside the scene (#1);
-      // otherwise time the fade to finish right at match.startMs.
+      // otherwise time the fade in wall-clock time relative to playback rate (#4).
       final origVol = _preFadeVolume ?? player.state.volume;
       _preFadeVolume = origVol;
 
@@ -1224,7 +1326,10 @@ class VeilModeSceneController extends ChangeNotifier {
           appLogger.d('[VeilModeScene] Immediate mute failed: $e');
         }
       } else if (wasPlaying) {
-        final leadMs = (match.startMs - curPosMs).clamp(0, 420);
+        final leadMs = computeAutoSkipFadeWallMs(
+          remainingMediaMs: match.startMs - curPosMs,
+          playbackRate: player.state.rate,
+        );
         if (leadMs < 120) {
           _setScrim(1.0, Duration.zero);
           try {
@@ -1252,12 +1357,58 @@ class VeilModeSceneController extends ChangeNotifier {
         return;
       }
 
-      // Phase 2: Seek while hidden behind black & muted; mark skipped only after success (#3).
-      await player.seek(Duration(milliseconds: targetMs));
-      seekSucceeded = true;
+      // Phase 2: Retry seek while staying obscured & muted (#3); mark skipped only after success.
+      for (var attempt = 1; attempt <= _maxAutoSkipRetries; attempt++) {
+        if (_disposed || !_enabled || token != _transitionToken) {
+          if (token == _transitionToken) _restoreTransitionImmediate();
+          return;
+        }
+        _issuingInternalSeek = true;
+        try {
+          await player.seek(Duration(milliseconds: targetMs));
+          seekSucceeded = true;
+          break;
+        } catch (e) {
+          appLogger.w('[VeilModeScene] Auto-skip seek attempt $attempt/$_maxAutoSkipRetries failed: $e');
+          if (attempt < _maxAutoSkipRetries) {
+            await Future<void>.delayed(autoSkipRetryDelay);
+          }
+        } finally {
+          _issuingInternalSeek = false;
+        }
+      }
+
+      if (!seekSucceeded) {
+        if (_disposed || !_enabled || token != _transitionToken) {
+          if (token == _transitionToken) _restoreTransitionImmediate();
+          return;
+        }
+        try {
+          await player.pause();
+        } catch (e) {
+          appLogger.d('[VeilModeScene] Pause after skip failure failed: $e');
+        }
+        if (_disposed || !_enabled || token != _transitionToken) {
+          if (token == _transitionToken) _restoreTransitionImmediate();
+          return;
+        }
+        _setScrim(1.0, Duration.zero);
+        _skipFailurePaused = true;
+        _skipFailurePausedAt = DateTime.now();
+        _skipFailureRange = match;
+        _bannerState = VeilModeSceneBannerState(
+          kind: VeilModeSceneBannerKind.skipFailedPause,
+          title: 'Auto-skip failed',
+          summary: 'Could not skip past the flagged scene. Press Play to continue playback, or seek past this scene.',
+          timeSpanLabel: spanLabel,
+          categoryLabel: catLabel,
+        );
+        onError?.call('Auto-skip failed — could not seek past flagged scene.');
+        notifyListeners();
+        return;
+      }
+
       _skippedRangeIds.add(match.rangeId);
-      _failedSkipAttempts.remove(match.rangeId);
-      _failedSkipCooldownUntil.remove(match.rangeId);
       if (_disposed || !_enabled || token != _transitionToken) {
         if (token == _transitionToken) _restoreTransitionImmediate();
         return;
@@ -1354,23 +1505,14 @@ class VeilModeSceneController extends ChangeNotifier {
       }
     } catch (e) {
       appLogger.w('[VeilModeScene] Auto-skip failed: $e');
-      if (!seekSucceeded) {
-        final attempts = (_failedSkipAttempts[match.rangeId] ?? 0) + 1;
-        _failedSkipAttempts[match.rangeId] = attempts;
-        _failedSkipCooldownUntil[match.rangeId] = DateTime.now().add(const Duration(seconds: 1));
-        if (attempts > _maxAutoSkipRetries) {
-          onError?.call('Auto-skip failed — could not seek past flagged scene.');
-          _showDegradedBanner(
-            title: 'Auto-skip failed',
-            summary: 'Could not seek past flagged scene.',
-          );
-        }
-      }
-      if (!enteredRecapPause && token == _transitionToken) {
+      if (!enteredRecapPause && !_skipFailurePaused && token == _transitionToken) {
         _restoreTransitionImmediate();
       }
     } finally {
-      _skipInProgress = false;
+      if (_activeSkipToken == token) {
+        _skipInProgress = false;
+        _activeSkipToken = null;
+      }
     }
   }
 
@@ -1384,7 +1526,7 @@ class VeilModeSceneController extends ChangeNotifier {
         notifyListeners();
       }
     }
-    if (!_enabled || _isInitializing || _reconnecting) return;
+    if (!_enabled || _isInitializing || _reconnecting || _skipFailurePaused) return;
 
     // Refresh recap text live if SSE updated the range we're paused on.
     if (_recapPauseActive && _recapPauseRange != null) {
@@ -1418,7 +1560,9 @@ class VeilModeSceneController extends ChangeNotifier {
       autoSkipEnabled: _autoSkipEnabled,
       skippedRangeIds: _skippedRangeIds,
       recapPauseActive: _recapPauseActive,
-      preSkipLeadMs: (_autoSkipEnabled && player.state.playing) ? kAutoSkipPreFadeLeadMs : 0,
+      preSkipLeadMs: (_autoSkipEnabled && player.state.playing)
+          ? computePreSkipLeadMediaMs(player.state.rate)
+          : 0,
     );
 
     if (eval.kind == VeilModeSceneTickActionKind.warnUpcoming) {
@@ -1467,12 +1611,6 @@ class VeilModeSceneController extends ChangeNotifier {
 
     if (_autoSkipEnabled) {
       if (match != null && !_skipInProgress) {
-        final attempts = _failedSkipAttempts[match.rangeId] ?? 0;
-        final cooldownUntil = _failedSkipCooldownUntil[match.rangeId];
-        final coolingDown = cooldownUntil != null && DateTime.now().isBefore(cooldownUntil);
-        if (attempts > _maxAutoSkipRetries || coolingDown) {
-          return;
-        }
         if (_bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
           _bannerState = null;
         }
@@ -1624,7 +1762,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _sseSubscription = null;
     _sseClient?.close();
 
-    final sseClient = http.Client();
+    final sseClient = _sseClientFactory();
     _sseClient = sseClient;
 
     final request = http.Request(
@@ -1796,6 +1934,10 @@ class VeilModeSceneController extends ChangeNotifier {
     final degraded = payload['degraded'] == true;
     if (eventName == 'opening_gate_ready' ||
         (eventName == 'snapshot' && payload['openingGateReady'] == true)) {
+      if (payload['gateSkipped'] == true) {
+        _gateSkipped = true;
+        _stopLiveSubscriptions();
+      }
       _finishInit(generation, resumePlayback: true, degraded: degraded);
     }
   }
@@ -1847,9 +1989,10 @@ class VeilModeSceneController extends ChangeNotifier {
     _recapPauseActive = false;
     _recapPauseRange = null;
     _recapPauseStartedAt = null;
+    _skipInProgress = false;
+    _activeSkipToken = null;
+    _clearSkipFailurePause(restoreTransition: false);
     _skippedRangeIds.clear();
-    _failedSkipAttempts.clear();
-    _failedSkipCooldownUntil.clear();
     _lastTickPosMs = null;
     _restoreTransitionImmediate();
 
@@ -1861,12 +2004,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _playingSubscription = null;
     if (playSub != null) unawaited(playSub.cancel());
 
-    final sseSub = _sseSubscription;
-    _sseSubscription = null;
-    if (sseSub != null) unawaited(sseSub.cancel());
-
-    _sseClient?.close();
-    _sseClient = null;
+    _stopLiveSubscriptions();
 
     final id = _sessionId;
     _sessionId = null;
