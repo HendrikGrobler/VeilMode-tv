@@ -217,6 +217,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final bridgeGapSec = settingsService.read(SettingsService.veilModeSceneBridgeGapSec);
     final includeConnectedK = settingsService.read(SettingsService.veilModeSceneIncludeConnectedK);
     final leadWarningSec = settingsService.read(SettingsService.veilModeSceneLeadWarningSec);
+    final showGateStatus = settingsService.read(SettingsService.veilModeSceneShowGateStatus);
     final paddingSec = settingsService.read(SettingsService.veilModeScenePaddingSec);
     final skipSex = settingsService.read(SettingsService.veilModeSceneSkipSex);
     final nudityMode = settingsService.read(SettingsService.veilModeSceneNudityMode);
@@ -237,6 +238,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       initialBridgeGapSec: bridgeGapSec,
       initialIncludeConnectedK: includeConnectedK,
       initialLeadWarningSec: leadWarningSec,
+      initialShowGateStatus: showGateStatus,
       initialPaddingSec: paddingSec,
       initialSkipSex: skipSex,
       initialNudityMode: nudityMode,

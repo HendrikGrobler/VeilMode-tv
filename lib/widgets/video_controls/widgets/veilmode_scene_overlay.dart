@@ -59,6 +59,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
   Widget _buildPreviewBanner(BuildContext context, VeilModeSceneBannerState state) {
     final accent = switch (state.kind) {
       VeilModeSceneBannerKind.initializing => Colors.amber,
+      VeilModeSceneBannerKind.gateStatus => Colors.white70,
       VeilModeSceneBannerKind.skipIncoming => Colors.amberAccent,
       VeilModeSceneBannerKind.reconnecting => Colors.amber,
       VeilModeSceneBannerKind.skipStart => Colors.deepOrangeAccent,
@@ -72,6 +73,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
 
     final icon = switch (state.kind) {
       VeilModeSceneBannerKind.initializing => Symbols.hourglass_top_rounded,
+      VeilModeSceneBannerKind.gateStatus => Symbols.info_rounded,
       VeilModeSceneBannerKind.skipIncoming => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.reconnecting => Symbols.sync_rounded,
       VeilModeSceneBannerKind.skipStart => Symbols.fast_forward_rounded,
@@ -83,7 +85,8 @@ class VeilModeSceneOverlay extends StatelessWidget {
       VeilModeSceneBannerKind.degraded => Symbols.error_outline_rounded,
     };
 
-    if (state.kind == VeilModeSceneBannerKind.skipIncoming) {
+    if (state.kind == VeilModeSceneBannerKind.skipIncoming ||
+        state.kind == VeilModeSceneBannerKind.gateStatus) {
       return _buildIncomingWarningPill(context, state);
     }
 

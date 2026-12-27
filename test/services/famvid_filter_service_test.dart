@@ -1076,4 +1076,88 @@ void main() {
     ctrl.dispose();
     fakePlayer.fakeStreams.close();
   });
+
+  group('Gate check status pill', () {
+    Future<VeilModeSceneController> startWithGate({
+      required bool gateSkipped,
+      required bool showGateStatus,
+      bool skipSex = true,
+      String nudityMode = 'all',
+      Duration pillDuration = const Duration(milliseconds: 50),
+    }) async {
+      final fakePlayer = _FakePlayer()..posState = Duration.zero;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/scene/session') {
+          return http.Response(
+            jsonEncode({
+              'sessionId': 's-gate-pill',
+              'openingGateReady': true,
+              'gateSkipped': gateSkipped,
+              'ranges': [],
+            }),
+            200,
+          );
+        }
+        return http.Response('{"ok":true}', 200);
+      });
+      final sseCtrl = StreamController<List<int>>.broadcast();
+      addTearDown(() {
+        unawaited(sseCtrl.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '1',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: showGateStatus,
+        initialSkipSex: skipSex,
+        initialNudityMode: nudityMode,
+        gateStatusDuration: pillDuration,
+        httpClient: mockClient,
+        sseClientFactory: () => MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            sseCtrl.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          ),
+        ),
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initializeIfEnabled(startPosition: Duration.zero);
+      return ctrl;
+    }
+
+    test('shows skipped pill and auto-dismisses', () async {
+      final ctrl = await startWithGate(gateSkipped: true, showGateStatus: true);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.gateStatus);
+      expect(ctrl.bannerState?.title, 'VeilMode: No flagged content expected');
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.bannerState, isNull);
+    });
+
+    test('shows active pill when scanning starts', () async {
+      final ctrl = await startWithGate(gateSkipped: false, showGateStatus: true);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.gateStatus);
+      expect(ctrl.bannerState?.title, 'VeilMode: Scene detection active');
+    });
+
+    test('stays hidden when setting is off', () async {
+      final ctrl = await startWithGate(gateSkipped: true, showGateStatus: false);
+      expect(ctrl.bannerState, isNull);
+    });
+
+    test('stays hidden when both categories are disabled', () async {
+      final ctrl = await startWithGate(
+        gateSkipped: true,
+        showGateStatus: true,
+        skipSex: false,
+        nudityMode: 'off',
+      );
+      expect(ctrl.bannerState, isNull);
+    });
+  });
 }

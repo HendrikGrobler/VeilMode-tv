@@ -48,6 +48,7 @@ class VeilModeSceneRange {
 
 enum VeilModeSceneBannerKind {
   initializing,
+  gateStatus,
   skipIncoming,
   skipStart,
   inScene,
@@ -387,6 +388,7 @@ class VeilModeSceneController extends ChangeNotifier {
   static const int _maxAutoSkipRetries = 3;
   final Duration autoSkipRetryDelay;
   final Duration skipFailureResumeDebounce;
+  final Duration gateStatusDuration;
   final http.Client Function() _sseClientFactory;
 
   final String sidecarBaseUrl;
@@ -408,6 +410,7 @@ class VeilModeSceneController extends ChangeNotifier {
   Timer? _startToInSceneTimer;
   Timer? _endToastTimer;
   Timer? _degradedToastTimer;
+  Timer? _gateStatusTimer;
   Timer? _reconnectTimer;
   Timer? _recapPauseTimer;
   Completer<void>? _openingGateCompleter;
@@ -420,6 +423,7 @@ class VeilModeSceneController extends ChangeNotifier {
   int _bridgeGapSec;
   bool _includeConnectedK;
   final int _leadWarningSec;
+  final bool _showGateStatus;
   bool _skipInProgress = false;
   int? _activeSkipToken;
   bool _skipFailurePaused = false;
@@ -479,6 +483,7 @@ class VeilModeSceneController extends ChangeNotifier {
     int initialBridgeGapSec = 10,
     bool initialIncludeConnectedK = true,
     int initialLeadWarningSec = 3,
+    bool initialShowGateStatus = true,
     int initialPaddingSec = 2,
     bool initialSkipSex = true,
     String initialNudityMode = 'all',
@@ -490,6 +495,7 @@ class VeilModeSceneController extends ChangeNotifier {
     http.Client Function()? sseClientFactory,
     this.autoSkipRetryDelay = const Duration(milliseconds: 250),
     this.skipFailureResumeDebounce = const Duration(milliseconds: 500),
+    this.gateStatusDuration = const Duration(milliseconds: 3500),
   })  : sidecarBaseUrl = sidecarUrl.trim().replaceAll(RegExp(r'/+$'), ''),
         _initiallyEnabled = initiallyEnabled,
         _enabled = initiallyEnabled,
@@ -500,6 +506,7 @@ class VeilModeSceneController extends ChangeNotifier {
         _bridgeGapSec = initialBridgeGapSec < 0 ? 0 : initialBridgeGapSec,
         _includeConnectedK = initialIncludeConnectedK,
         _leadWarningSec = initialLeadWarningSec < 0 ? 0 : initialLeadWarningSec,
+        _showGateStatus = initialShowGateStatus,
         _paddingSec = initialPaddingSec.clamp(0, 30),
         _skipSex = initialSkipSex,
         _nudityMode = _normalizeNudityMode(initialNudityMode),
@@ -1055,10 +1062,45 @@ class VeilModeSceneController extends ChangeNotifier {
 
     if (!degraded && !timedOut) {
       _onPositionTick(player.currentPosition);
+      if (wasInit) {
+        _showGateStatusPill();
+      }
     }
   }
 
+  void _showGateStatusPill() {
+    if (_disposed ||
+        !_enabled ||
+        !_showGateStatus ||
+        _skipInProgress ||
+        _recapPauseActive ||
+        _skipFailurePaused ||
+        _bannerState != null) {
+      return;
+    }
+    if (_gateSkipped && _enabledCategoriesList().isEmpty) {
+      return;
+    }
+    _gateStatusTimer?.cancel();
+    _bannerState = VeilModeSceneBannerState(
+      kind: VeilModeSceneBannerKind.gateStatus,
+      title: _gateSkipped
+          ? 'VeilMode: No flagged content expected'
+          : 'VeilMode: Scene detection active',
+    );
+    notifyListeners();
+    _gateStatusTimer = Timer(gateStatusDuration, () {
+      if (_disposed) return;
+      if (_bannerState?.kind == VeilModeSceneBannerKind.gateStatus) {
+        _bannerState = null;
+        notifyListeners();
+      }
+    });
+  }
+
   void _showDegradedBanner({required String title, String? summary}) {
+    _gateStatusTimer?.cancel();
+    _gateStatusTimer = null;
     _degradedToastTimer?.cancel();
     _bannerState = VeilModeSceneBannerState(
       kind: VeilModeSceneBannerKind.degraded,
@@ -1276,6 +1318,8 @@ class VeilModeSceneController extends ChangeNotifier {
     _startToInSceneTimer = null;
     _endToastTimer?.cancel();
     _endToastTimer = null;
+    _gateStatusTimer?.cancel();
+    _gateStatusTimer = null;
     if (_bannerState != null &&
         _bannerState!.kind != VeilModeSceneBannerKind.initializing &&
         _bannerState!.kind != VeilModeSceneBannerKind.reconnecting) {
@@ -1302,6 +1346,8 @@ class VeilModeSceneController extends ChangeNotifier {
     _endToastTimer = null;
     _degradedToastTimer?.cancel();
     _degradedToastTimer = null;
+    _gateStatusTimer?.cancel();
+    _gateStatusTimer = null;
 
     final token = ++_transitionToken;
     _activeSkipToken = token;
@@ -1582,6 +1628,8 @@ class VeilModeSceneController extends ChangeNotifier {
       _endToastTimer = null;
       _degradedToastTimer?.cancel();
       _degradedToastTimer = null;
+      _gateStatusTimer?.cancel();
+      _gateStatusTimer = null;
 
       final nextTitle = _autoSkipEnabled
           ? 'Skipping in ${remaining}s'
@@ -1636,6 +1684,8 @@ class VeilModeSceneController extends ChangeNotifier {
         _endToastTimer = null;
         _degradedToastTimer?.cancel();
         _degradedToastTimer = null;
+        _gateStatusTimer?.cancel();
+        _gateStatusTimer = null;
         _startToInSceneTimer?.cancel();
 
         _bannerState = VeilModeSceneBannerState(
@@ -2002,6 +2052,8 @@ class VeilModeSceneController extends ChangeNotifier {
     _endToastTimer = null;
     _degradedToastTimer?.cancel();
     _degradedToastTimer = null;
+    _gateStatusTimer?.cancel();
+    _gateStatusTimer = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _recapPauseTimer?.cancel();

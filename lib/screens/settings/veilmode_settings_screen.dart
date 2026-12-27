@@ -204,6 +204,7 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
         SettingsService.veilModeScenePauseForRecap,
         SettingsService.veilModeScenePaddingSec,
         SettingsService.veilModeSceneLeadWarningSec,
+        SettingsService.veilModeSceneShowGateStatus,
         SettingsService.veilModeSceneBridgeGapSec,
         SettingsService.veilModeSceneIncludeConnectedK,
       ],
@@ -307,6 +308,13 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
                   DialogOption(value: 5, title: '5 s', subtitle: 'Extra time to decide on manual skip'),
                   DialogOption(value: 8, title: '8 s', subtitle: 'Early warning'),
                 ],
+              ),
+              const SettingSwitchTile(
+                pref: SettingsService.veilModeSceneShowGateStatus,
+                icon: Symbols.info_rounded,
+                title: 'Show Gate Check Result',
+                subtitle:
+                    'Briefly shows a subtle pill when playback starts indicating whether scene scanning is active or skipped',
               ),
               SettingSelectionTile<int>(
                 pref: SettingsService.veilModeSceneBridgeGapSec,
