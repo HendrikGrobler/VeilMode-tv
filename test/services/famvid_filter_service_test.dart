@@ -1236,6 +1236,8 @@ void main() {
       });
 
       await ctrl.initializeIfEnabled(startPosition: startPos);
+      // Let the async SSE listener attach before tests emit broadcast events.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
       return (ctrl, fakePlayer, sseCtrl);
     }
 
@@ -1417,6 +1419,141 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 15));
       expect(ctrl.unscannedPauseActive, isFalse);
       expect(ctrl.bannerState, isNull);
+    });
+
+    test('Finding #1: protection stays active during SSE reconnection', () async {
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 120_000},
+        ],
+        autoSkipEnabled: true,
+      );
+
+      // Load a known flagged range while connected
+      emitSse(sseCtrl, 'scene_update', {
+        'ranges': [
+          {
+            'rangeId': 'r-reconn',
+            'category': 'sexual_activity',
+            'startMs': 60_000,
+            'endMs': 90_000,
+            'rawStartMs': 60_000,
+            'rawEndMs': 90_000,
+          },
+        ],
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 120_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+
+      // Drop SSE stream so controller enters reconnecting backoff
+      sseCtrl.addError(Exception('network drop'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.isReconnecting, isTrue);
+
+      // Auto-skip still triggers for known local range during reconnection
+      fakePlayer.emitPosition(const Duration(milliseconds: 60_000));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(fakePlayer.seekCalls, contains(const Duration(milliseconds: 90_250)));
+
+      // Wait for Phase 3B fade-out to clear _skipInProgress before testing unscanned pause
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      fakePlayer.playingState = true;
+      fakePlayer.emitPosition(const Duration(milliseconds: 119_500));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedPause);
+    });
+
+    test('Finding #2: warnUpcoming does not bypass Pause on Unscanned Video, while enterRange auto-skip keeps priority', () async {
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 55_000},
+        ],
+        autoSkipEnabled: true,
+      );
+
+      emitSse(sseCtrl, 'scene_update', {
+        'ranges': [
+          {
+            'rangeId': 'r-upcoming',
+            'category': 'sexual_activity',
+            'startMs': 60_000,
+            'endMs': 90_000,
+            'rawStartMs': 60_000,
+            'rawEndMs': 90_000,
+          },
+        ],
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 55_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+
+      // At 57.5s, inside 3s warning window AND uncovered -> must pause for scanning
+      fakePlayer.emitPosition(const Duration(milliseconds: 57_500));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedPause);
+      expect(fakePlayer.playingState, isFalse);
+
+      // Verify immediate auto-skip (preSkipLeadMs) still takes priority over unscanned pause
+      fakePlayer.emitPlaying(false);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      fakePlayer.emitPlaying(true);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isFalse);
+
+      fakePlayer.emitPosition(const Duration(milliseconds: 59_700));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(fakePlayer.seekCalls, contains(const Duration(milliseconds: 90_250)));
+    });
+
+    test('Finding #3: Play override at the 1s steady-lead boundary stays active until forward headroom is covered', () async {
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+      );
+
+      // Pauses at 59.2s via the 1s steady-lead check
+      fakePlayer.emitPosition(const Duration(milliseconds: 59_200));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+
+      // Player confirms paused, then viewer presses Play to override
+      fakePlayer.emitPlaying(false);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      fakePlayer.emitPlaying(true);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+
+      // Must NOT clear override or re-pause across the 59.2 -> 60 -> 65s boundary
+      for (final ms in [59_300, 59_600, 60_200, 65_000]) {
+        fakePlayer.emitPosition(Duration(milliseconds: ms));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(ctrl.unscannedPauseActive, isFalse, reason: 'unexpected re-pause at ${ms}ms');
+        expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+      }
+
+      // Expand coverage ahead of playhead with full headroom -> clears warning and re-arms
+      emitSse(sseCtrl, 'coverage_update', {
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 120_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.bannerState, isNull);
+
+      // Hitting the next uncovered boundary pauses again
+      fakePlayer.emitPosition(const Duration(milliseconds: 119_500));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
     });
   });
 }

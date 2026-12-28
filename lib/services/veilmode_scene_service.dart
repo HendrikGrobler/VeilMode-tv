@@ -827,7 +827,7 @@ class VeilModeSceneController extends ChangeNotifier {
         _exitUnscannedPause(resumePlayback: shouldResume, setOverride: false);
       }
       _updateUnscannedWarningOnly(player.currentPosition.inMilliseconds);
-    } else if (_enabled && !_isInitializing && !_reconnecting) {
+    } else if (_enabled && !_isInitializing) {
       _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
     }
     notifyListeners();
@@ -999,7 +999,7 @@ class VeilModeSceneController extends ChangeNotifier {
             }
           }
           if (shouldNotify) {
-            if (!_isInitializing && !_reconnecting) {
+            if (!_isInitializing) {
               _onPositionTick(player.currentPosition);
             }
             notifyListeners();
@@ -1718,7 +1718,6 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_disposed ||
         !_enabled ||
         _isInitializing ||
-        _reconnecting ||
         _skipInProgress ||
         _recapPauseActive ||
         _skipFailurePaused) {
@@ -1744,7 +1743,24 @@ class VeilModeSceneController extends ChangeNotifier {
 
     switch (status) {
       case VeilModeCoverageStatus.covered:
-        _unscannedOverrideActive = false;
+        if (_unscannedOverrideActive) {
+          // Only clear override and re-arm once forward steady-lead headroom is also covered.
+          final forwardStatus = evaluateCoverageAtPosition(
+            posMs: position.inMilliseconds,
+            durationMs: player.state.duration.inMilliseconds,
+            coveredRanges: _coveredRanges,
+            failedRanges: _failedRanges,
+            gateSkipped: _gateSkipped,
+            hasCoverageTelemetry: _hasCoverageTelemetry,
+            isUnscannedPaused: false,
+            checkSteadyLead: true,
+          );
+          if (forwardStatus != VeilModeCoverageStatus.covered) {
+            _showUnscannedWarningPill('Unscanned · Scanning ahead…');
+            return;
+          }
+          _unscannedOverrideActive = false;
+        }
         if (_unscannedPauseActive) {
           final wasPlaying = _unscannedPauseWasPlaying;
           _exitUnscannedPause(resumePlayback: false, setOverride: false);
@@ -2100,7 +2116,7 @@ class VeilModeSceneController extends ChangeNotifier {
         notifyListeners();
       }
     }
-    if (!_enabled || _isInitializing || _reconnecting || _skipFailurePaused) return;
+    if (!_enabled || _isInitializing || _skipFailurePaused) return;
 
     if (_unscannedPauseActive) {
       _evaluateCoverageAt(position, isSteadyPlayback: false);
@@ -2145,7 +2161,23 @@ class VeilModeSceneController extends ChangeNotifier {
           : 0,
     );
 
+    if (_autoSkipEnabled && eval.kind == VeilModeSceneTickActionKind.enterRange) {
+      final match = eval.range;
+      if (match != null && !_skipInProgress) {
+        if (_bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
+          _bannerState = null;
+        }
+        unawaited(_executeAutoSkip(match));
+      }
+      return;
+    }
+
     if (eval.kind == VeilModeSceneTickActionKind.warnUpcoming) {
+      // Check coverage before showing an upcoming countdown so Pause on Unscanned Video isn't bypassed.
+      _evaluateCoverageAt(position, isSteadyPlayback: true);
+      if (_unscannedPauseActive) {
+        return;
+      }
       final r = eval.range!;
       final remaining = eval.warningRemainingSec!;
       final total = eval.warningTotalSec!;
@@ -2472,11 +2504,17 @@ class VeilModeSceneController extends ChangeNotifier {
     final delaySec = 1 << attempt; // 1s, 2s, 4s, 8s, 16s
     if (!_isInitializing) {
       _reconnecting = true;
-      _bannerState = VeilModeSceneBannerState(
-        kind: VeilModeSceneBannerKind.reconnecting,
-        title: 'Scene detection reconnecting…',
-        summary: 'Retrying in ${delaySec}s',
-      );
+      final curKind = _bannerState?.kind;
+      if (curKind == null ||
+          curKind == VeilModeSceneBannerKind.reconnecting ||
+          curKind == VeilModeSceneBannerKind.gateStatus ||
+          curKind == VeilModeSceneBannerKind.unscannedWarning) {
+        _bannerState = VeilModeSceneBannerState(
+          kind: VeilModeSceneBannerKind.reconnecting,
+          title: 'Scene detection reconnecting…',
+          summary: 'Retrying in ${delaySec}s',
+        );
+      }
       notifyListeners();
     }
 
@@ -2501,6 +2539,9 @@ class VeilModeSceneController extends ChangeNotifier {
         _reconnecting = false;
         if (_bannerState?.kind == VeilModeSceneBannerKind.reconnecting) {
           _bannerState = null;
+        }
+        if (!_isInitializing && _enabled) {
+          _onPositionTick(player.currentPosition);
         }
         notifyListeners();
       }
@@ -2530,7 +2571,7 @@ class VeilModeSceneController extends ChangeNotifier {
     }
 
     if (eventName == 'coverage_update') {
-      if (_applyCoveragePayload(payload) && !_isInitializing && !_reconnecting) {
+      if (_applyCoveragePayload(payload) && !_isInitializing) {
         _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
       }
       return;
@@ -2540,9 +2581,7 @@ class VeilModeSceneController extends ChangeNotifier {
       _ranges = _parseRanges(payload['ranges']);
     }
     final coverageUpdated = _applyCoveragePayload(payload);
-    if ((payload.containsKey('ranges') || coverageUpdated) &&
-        !_isInitializing &&
-        !_reconnecting) {
+    if ((payload.containsKey('ranges') || coverageUpdated) && !_isInitializing) {
       _onPositionTick(player.currentPosition);
     }
 
