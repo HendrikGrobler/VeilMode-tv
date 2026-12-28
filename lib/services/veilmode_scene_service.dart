@@ -482,6 +482,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
   bool _autoSkipEnabled;
   bool _pauseForRecap;
+  final String _recapDuration;
   int _bridgeGapSec;
   bool _includeConnectedK;
   final int _leadWarningSec;
@@ -543,6 +544,7 @@ class VeilModeSceneController extends ChangeNotifier {
     String? subtitleStreamId,
     bool initialAutoSkipEnabled = false,
     bool initialPauseForRecap = true,
+    String initialRecapDuration = 'standard',
     int initialBridgeGapSec = 10,
     bool initialIncludeConnectedK = true,
     int initialLeadWarningSec = 3,
@@ -566,6 +568,7 @@ class VeilModeSceneController extends ChangeNotifier {
         _subtitleStreamId = subtitleStreamId,
         _autoSkipEnabled = initialAutoSkipEnabled,
         _pauseForRecap = initialPauseForRecap,
+        _recapDuration = _normalizeRecapDuration(initialRecapDuration),
         _bridgeGapSec = initialBridgeGapSec < 0 ? 0 : initialBridgeGapSec,
         _includeConnectedK = initialIncludeConnectedK,
         _leadWarningSec = initialLeadWarningSec < 0 ? 0 : initialLeadWarningSec,
@@ -590,6 +593,7 @@ class VeilModeSceneController extends ChangeNotifier {
   bool get skipFailurePaused => _skipFailurePaused;
   bool get autoSkipEnabled => _autoSkipEnabled;
   bool get pauseForRecap => _pauseForRecap;
+  String get recapDuration => _recapDuration;
   int get bridgeGapSec => _bridgeGapSec;
   bool get includeConnectedK => _includeConnectedK;
   int get leadWarningSec => _leadWarningSec;
@@ -601,6 +605,12 @@ class VeilModeSceneController extends ChangeNotifier {
         'intimate_only' => 'intimate_only',
         'off' => 'off',
         _ => 'all',
+      };
+
+  static String _normalizeRecapDuration(String mode) => switch (mode) {
+        'brief' => 'brief',
+        'extended' => 'extended',
+        _ => 'standard',
       };
 
   List<String> _enabledCategoriesList() => [
@@ -620,10 +630,14 @@ class VeilModeSceneController extends ChangeNotifier {
   Duration get transitionScrimDuration => _transitionScrimDuration;
   List<VeilModeSceneRange> get ranges => List<VeilModeSceneRange>.unmodifiable(_ranges);
 
-  /// Estimates comfortable couch reading time (in seconds) for a skip recap.
-  static int computeRecapPauseSeconds(String summary) {
+  /// Computes how long (in seconds) a skip recap stays on screen before dismissing.
+  static int computeRecapPauseSeconds(String summary, {String durationMode = 'standard'}) {
     final words = summary.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
-    return (1.8 + words / 3.2).round().clamp(4, 10);
+    return switch (_normalizeRecapDuration(durationMode)) {
+      'brief' => (1.0 + words / 4.5).round().clamp(2, 6),
+      'extended' => (2.0 + words / 2.8).round().clamp(5, 12),
+      _ => (1.4 + words / 3.8).round().clamp(3, 8),
+    };
   }
 
   void setAutoSkipEnabled(bool enabled) {
@@ -1551,7 +1565,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
       // Phase 3A: Pause on a dark backdrop with a guaranteed plain bridge recap.
       if (wasPlaying && _pauseForRecap) {
-        final totalSec = computeRecapPauseSeconds(effectiveRecap);
+        final totalSec = computeRecapPauseSeconds(effectiveRecap, durationMode: _recapDuration);
         _recapPauseActive = true;
         _recapPauseRange = match;
         _recapPauseTotalSec = totalSec;
@@ -1609,7 +1623,7 @@ class VeilModeSceneController extends ChangeNotifier {
         });
       } else {
         // Phase 3B: No recap pause — fade smoothly back in with a brief toast.
-        final toastSec = computeRecapPauseSeconds(effectiveRecap);
+        final toastSec = computeRecapPauseSeconds(effectiveRecap, durationMode: _recapDuration);
         _bannerState = VeilModeSceneBannerState(
           kind: VeilModeSceneBannerKind.skippedToast,
           title: 'Scene skipped',

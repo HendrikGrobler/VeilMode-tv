@@ -915,6 +915,7 @@ class SettingsService extends BaseSharedPreferencesService {
   static const veilModeSceneDetectionEnabled = BoolPref('veilmode_scene_detection_enabled', defaultValue: false);
   static const veilModeSceneAutoSkipEnabled = BoolPref('veilmode_scene_auto_skip_enabled', defaultValue: false);
   static const veilModeScenePauseForRecap = BoolPref('veilmode_scene_pause_for_recap', defaultValue: true);
+  static const veilModeSceneRecapDuration = StringPref('veilmode_scene_recap_duration', defaultValue: 'standard');
   static const veilModeSceneBridgeGapSec = IntPref('veilmode_scene_bridge_gap_sec', defaultValue: 10);
   static const veilModeSceneIncludeConnectedK = BoolPref('veilmode_scene_include_connected_k', defaultValue: true);
   static const veilModeSceneLeadWarningSec = IntPref('veilmode_scene_lead_warning_sec', defaultValue: 3);
@@ -1598,6 +1599,7 @@ class SettingsService extends BaseSharedPreferencesService {
     veilModeSceneDetectionEnabled,
     veilModeSceneAutoSkipEnabled,
     veilModeScenePauseForRecap,
+    veilModeSceneRecapDuration,
     veilModeSceneBridgeGapSec,
     veilModeSceneIncludeConnectedK,
     veilModeSceneLeadWarningSec,

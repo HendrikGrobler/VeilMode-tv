@@ -214,6 +214,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final initiallyEnabled = settingsService.read(SettingsService.veilModeSceneDetectionEnabled);
     final autoSkipEnabled = settingsService.read(SettingsService.veilModeSceneAutoSkipEnabled);
     final pauseForRecap = settingsService.read(SettingsService.veilModeScenePauseForRecap);
+    final recapDuration = settingsService.read(SettingsService.veilModeSceneRecapDuration);
     final bridgeGapSec = settingsService.read(SettingsService.veilModeSceneBridgeGapSec);
     final includeConnectedK = settingsService.read(SettingsService.veilModeSceneIncludeConnectedK);
     final leadWarningSec = settingsService.read(SettingsService.veilModeSceneLeadWarningSec);
@@ -235,6 +236,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       subtitleStreamId: subtitleStreamId,
       initialAutoSkipEnabled: autoSkipEnabled,
       initialPauseForRecap: pauseForRecap,
+      initialRecapDuration: recapDuration,
       initialBridgeGapSec: bridgeGapSec,
       initialIncludeConnectedK: includeConnectedK,
       initialLeadWarningSec: leadWarningSec,

@@ -202,6 +202,7 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
         SettingsService.veilModeSceneNudityMode,
         SettingsService.veilModeSceneAutoSkipEnabled,
         SettingsService.veilModeScenePauseForRecap,
+        SettingsService.veilModeSceneRecapDuration,
         SettingsService.veilModeScenePaddingSec,
         SettingsService.veilModeSceneLeadWarningSec,
         SettingsService.veilModeSceneShowGateStatus,
@@ -277,6 +278,33 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
                 title: 'Pause to Show Recap',
                 subtitle:
                     'Applies when Auto-Skip is on: pauses briefly to show a plain recap, then fades back in',
+              ),
+              SettingSelectionTile<String>(
+                pref: SettingsService.veilModeSceneRecapDuration,
+                icon: Symbols.schedule_rounded,
+                title: 'Recap Display Duration',
+                subtitleBuilder: (mode) => switch (mode) {
+                  'brief' => 'Brief (2–6 s) — dismisses quickly',
+                  'extended' => 'Extended (5–12 s) — stays on screen longer',
+                  _ => 'Standard (3–8 s) — balanced duration',
+                },
+                options: const [
+                  DialogOption(
+                    value: 'brief',
+                    title: 'Brief',
+                    subtitle: '2–6 s — dismisses quickly',
+                  ),
+                  DialogOption(
+                    value: 'standard',
+                    title: 'Standard (Default)',
+                    subtitle: '3–8 s — balanced duration',
+                  ),
+                  DialogOption(
+                    value: 'extended',
+                    title: 'Extended',
+                    subtitle: '5–12 s — stays on screen longer',
+                  ),
+                ],
               ),
               SettingSelectionTile<int>(
                 pref: SettingsService.veilModeScenePaddingSec,

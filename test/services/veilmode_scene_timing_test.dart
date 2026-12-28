@@ -251,20 +251,25 @@ void main() {
       );
     });
 
-    test('computeRecapPauseSeconds scales by word count and clamps to [4, 10]', () {
-      expect(VeilModeSceneController.computeRecapPauseSeconds('Short.'), 4);
-      expect(
-        VeilModeSceneController.computeRecapPauseSeconds(
-          'Reacher and Roscoe talk about the case and decide to investigate the warehouse.',
-        ),
-        6,
-      );
-      expect(
-        VeilModeSceneController.computeRecapPauseSeconds(
-          List<String>.filled(40, 'word').join(' '),
-        ),
-        10,
-      );
+    test('computeRecapPauseSeconds scales by word count and duration mode', () {
+      const medium =
+          'Reacher and Roscoe talk about the case and decide to investigate the warehouse.';
+      final long = List<String>.filled(40, 'word').join(' ');
+
+      expect(VeilModeSceneController.computeRecapPauseSeconds('Short.', durationMode: 'brief'), 2);
+      expect(VeilModeSceneController.computeRecapPauseSeconds(medium, durationMode: 'brief'), 4);
+      expect(VeilModeSceneController.computeRecapPauseSeconds(long, durationMode: 'brief'), 6);
+
+      expect(VeilModeSceneController.computeRecapPauseSeconds('Short.'), 3);
+      expect(VeilModeSceneController.computeRecapPauseSeconds(medium), 5);
+      expect(VeilModeSceneController.computeRecapPauseSeconds(long), 8);
+
+      expect(VeilModeSceneController.computeRecapPauseSeconds('Short.', durationMode: 'extended'), 5);
+      expect(VeilModeSceneController.computeRecapPauseSeconds(medium, durationMode: 'extended'), 7);
+      expect(VeilModeSceneController.computeRecapPauseSeconds(long, durationMode: 'extended'), 12);
+
+      // Unknown mode falls back to standard
+      expect(VeilModeSceneController.computeRecapPauseSeconds(medium, durationMode: 'unknown'), 5);
     });
 
     test('computeSceneCountdownSec matches warning countdown across boundaries', () {
