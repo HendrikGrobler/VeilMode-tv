@@ -414,5 +414,70 @@ void main() {
       expect(computeAutoSkipFadeWallMs(remainingMediaMs: 200, playbackRate: 0.5), 400);
       expect(computeAutoSkipFadeWallMs(remainingMediaMs: 0, playbackRate: 2.0), 0);
     });
+
+    test('formatSceneDuration, category labels, and skip detail lines stay friendly and avoid internal codes', () {
+      expect(formatSceneDuration(42_000), '42s');
+      expect(formatSceneDuration(60_000), '1 min');
+      expect(formatSceneDuration(180_000), '3 min');
+      expect(formatSceneDuration(135_000), '2m 15s');
+      expect(formatSceneDuration(3_900_000), '1h 5m');
+
+      final legacy = VeilModeSceneRange.fromJson({
+        'rangeId': 'leg-1',
+        'category': 'sexual_activity',
+        'startMs': 0,
+        'endMs': 42_000,
+      });
+      expect(legacy.sceneCount, 1);
+      expect(legacy.hasLeadIn, isFalse);
+      expect(legacy.hasAftermath, isFalse);
+      expect(formatSceneCategoryLabel(legacy), 'Sexual Activity');
+      expect(formatSkipDetailLine(legacy), 'Skipped 42s');
+
+      final merged = VeilModeSceneRange.fromJson({
+        'rangeId': 'm-1',
+        'category': 'sexual_activity',
+        'categories': ['sexual_activity', 'nudity'],
+        'startMs': 60_000,
+        'endMs': 240_000,
+        'sceneCount': 2,
+        'hasLeadIn': true,
+        'hasAftermath': true,
+      });
+      expect(formatSceneCategoryLabel(merged), 'Sexual Activity & Nudity');
+      final line = formatSkipDetailLine(merged);
+      expect(line, 'Skipped 3 min · 2 merged scenes · includes lead-in & aftermath');
+      expect(line.contains(' K'), isFalse);
+      expect(line.contains('(K)'), isFalse);
+
+      expect(
+        formatSkipDetailLine(
+          const VeilModeSceneRange(
+            rangeId: 'li',
+            category: 'sexual_activity',
+            startMs: 0,
+            endMs: 60_000,
+            rawStartMs: 0,
+            rawEndMs: 60_000,
+            hasLeadIn: true,
+          ),
+        ),
+        'Skipped 1 min · includes lead-in',
+      );
+      expect(
+        formatSkipDetailLine(
+          const VeilModeSceneRange(
+            rangeId: 'af',
+            category: 'nudity',
+            startMs: 0,
+            endMs: 135_000,
+            rawStartMs: 0,
+            rawEndMs: 135_000,
+            hasAftermath: true,
+          ),
+        ),
+        'Skipped 2m 15s · includes aftermath',
+      );
+    });
   });
 }

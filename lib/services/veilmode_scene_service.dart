@@ -18,6 +18,10 @@ class VeilModeSceneRange {
   final int rawStartMs;
   final int rawEndMs;
   final String? recap;
+  final int sceneCount;
+  final List<String> categories;
+  final bool hasLeadIn;
+  final bool hasAftermath;
 
   const VeilModeSceneRange({
     required this.rangeId,
@@ -27,6 +31,10 @@ class VeilModeSceneRange {
     required this.rawStartMs,
     required this.rawEndMs,
     this.recap,
+    this.sceneCount = 1,
+    this.categories = const [],
+    this.hasLeadIn = false,
+    this.hasAftermath = false,
   });
 
   factory VeilModeSceneRange.fromJson(Map<String, dynamic> json) {
@@ -34,6 +42,11 @@ class VeilModeSceneRange {
     final recap = rawRecap is String && rawRecap.trim().isNotEmpty ? rawRecap.trim() : null;
     final startMs = (json['startMs'] as num).toInt();
     final endMs = (json['endMs'] as num).toInt();
+    final rawCats = json['categories'];
+    final categories = rawCats is List
+        ? rawCats.whereType<String>().where((c) => c.isNotEmpty).toList(growable: false)
+        : const <String>[];
+    final rawCount = (json['sceneCount'] as num?)?.toInt();
     return VeilModeSceneRange(
       rangeId: (json['rangeId'] as String?) ?? '$startMs:$endMs',
       category: (json['category'] as String?) ?? 'sexual_activity',
@@ -42,6 +55,10 @@ class VeilModeSceneRange {
       rawStartMs: (json['rawStartMs'] as num?)?.toInt() ?? startMs,
       rawEndMs: (json['rawEndMs'] as num?)?.toInt() ?? endMs,
       recap: recap,
+      sceneCount: (rawCount != null && rawCount > 0) ? rawCount : 1,
+      categories: categories,
+      hasLeadIn: json['hasLeadIn'] == true,
+      hasAftermath: json['hasAftermath'] == true,
     );
   }
 }
@@ -96,6 +113,49 @@ String resolveSceneRecapText(String? recap, String category) {
   final trimmed = recap?.trim() ?? '';
   if (trimmed.isNotEmpty) return trimmed;
   return category == 'nudity' ? 'Brief nudity skipped.' : 'Intimate scene skipped.';
+}
+
+/// Formats a skipped duration in friendly human terms (e.g. `42s`, `3 min`, `2m 15s`, `1h 5m`).
+String formatSceneDuration(int durationMs) {
+  final totalSec = (durationMs / 1000).round().clamp(1, 36000);
+  if (totalSec < 60) {
+    return '${totalSec}s';
+  }
+  if (totalSec < 3600) {
+    final m = totalSec ~/ 60;
+    final s = totalSec % 60;
+    return s == 0 ? '$m min' : '${m}m ${s}s';
+  }
+  final h = totalSec ~/ 3600;
+  final m = (totalSec % 3600) ~/ 60;
+  return m == 0 ? '${h}h' : '${h}h ${m}m';
+}
+
+/// Formats the user-facing category chip label for a single or mixed skip range.
+String formatSceneCategoryLabel(VeilModeSceneRange range) {
+  final cats = range.categories.isNotEmpty ? range.categories : [range.category];
+  final hasSex = cats.contains('sexual_activity');
+  final hasNudity = cats.contains('nudity');
+  if (hasSex && hasNudity) return 'Sexual Activity & Nudity';
+  if (hasSex) return 'Sexual Activity';
+  if (hasNudity) return 'Nudity';
+  return range.category;
+}
+
+/// Builds a subtle user-friendly composition line for skip summaries without exposing internal K/X codes.
+String formatSkipDetailLine(VeilModeSceneRange range) {
+  final parts = <String>['Skipped ${formatSceneDuration(range.endMs - range.startMs)}'];
+  if (range.sceneCount > 1) {
+    parts.add('${range.sceneCount} merged scenes');
+  }
+  if (range.hasLeadIn && range.hasAftermath) {
+    parts.add('includes lead-in & aftermath');
+  } else if (range.hasLeadIn) {
+    parts.add('includes lead-in');
+  } else if (range.hasAftermath) {
+    parts.add('includes aftermath');
+  }
+  return parts.join(' · ');
 }
 
 /// Returns the ceiling countdown seconds until [targetMs] from [posMs],
@@ -211,6 +271,7 @@ class VeilModeSceneBannerState {
   final VeilModeSceneBannerKind kind;
   final String title;
   final String? summary;
+  final String? detailLabel;
   final String? timeSpanLabel;
   final String? categoryLabel;
   final int? countdownRemainingSec;
@@ -220,6 +281,7 @@ class VeilModeSceneBannerState {
     required this.kind,
     required this.title,
     this.summary,
+    this.detailLabel,
     this.timeSpanLabel,
     this.categoryLabel,
     this.countdownRemainingSec,
@@ -1364,9 +1426,9 @@ class VeilModeSceneController extends ChangeNotifier {
     final targetMs = durMs > 0
         ? (match.endMs + 250).clamp(0, durMs)
         : match.endMs + 250;
-    final skipLenSec = ((match.endMs - match.startMs) / 1000).round().clamp(1, 36000);
-    final spanLabel = '${formatSceneMs(match.startMs)} → ${formatSceneMs(match.endMs)} · ${skipLenSec}s';
-    final catLabel = _categoryLabel(match.category);
+    final spanLabel = '${formatSceneMs(match.startMs)} → ${formatSceneMs(match.endMs)}';
+    final catLabel = formatSceneCategoryLabel(match);
+    final detailLabel = formatSkipDetailLine(match);
     final effectiveRecap = resolveSceneRecapText(match.recap, match.category);
 
     if (_bannerState?.kind == VeilModeSceneBannerKind.skipIncoming) {
@@ -1512,6 +1574,7 @@ class VeilModeSceneController extends ChangeNotifier {
           kind: VeilModeSceneBannerKind.recapPause,
           title: 'Scene skipped',
           summary: effectiveRecap,
+          detailLabel: detailLabel,
           timeSpanLabel: spanLabel,
           categoryLabel: catLabel,
           countdownRemainingSec: _recapPauseRemainingSec,
@@ -1536,8 +1599,9 @@ class VeilModeSceneController extends ChangeNotifier {
             kind: VeilModeSceneBannerKind.recapPause,
             title: 'Scene skipped',
             summary: resolveSceneRecapText(r.recap, match.category),
+            detailLabel: formatSkipDetailLine(r),
             timeSpanLabel: spanLabel,
-            categoryLabel: catLabel,
+            categoryLabel: formatSceneCategoryLabel(r),
             countdownRemainingSec: _recapPauseRemainingSec,
             countdownTotalSec: _recapPauseTotalSec,
           );
@@ -1550,6 +1614,7 @@ class VeilModeSceneController extends ChangeNotifier {
           kind: VeilModeSceneBannerKind.skippedToast,
           title: 'Scene skipped',
           summary: effectiveRecap,
+          detailLabel: detailLabel,
           timeSpanLabel: spanLabel,
           categoryLabel: catLabel,
         );
@@ -1602,8 +1667,9 @@ class VeilModeSceneController extends ChangeNotifier {
               kind: cur.kind,
               title: cur.title,
               summary: updated,
+              detailLabel: formatSkipDetailLine(r),
               timeSpanLabel: cur.timeSpanLabel,
-              categoryLabel: cur.categoryLabel,
+              categoryLabel: formatSceneCategoryLabel(r),
               countdownRemainingSec: cur.countdownRemainingSec,
               countdownTotalSec: cur.countdownTotalSec,
             );

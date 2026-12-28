@@ -181,6 +181,19 @@ class VeilModeSceneOverlay extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (state.detailLabel != null && state.detailLabel!.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      state.detailLabel!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.60),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -236,6 +249,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
     final span = state.timeSpanLabel;
     final cat = state.categoryLabel;
     final summary = state.summary ?? '';
+    final detail = state.detailLabel ?? '';
 
     return Align(
       alignment: Alignment.center,
@@ -315,6 +329,19 @@ class VeilModeSceneOverlay extends StatelessWidget {
                         fontSize: 18,
                         height: 1.38,
                         fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                  if (detail.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      detail,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.62),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ],
