@@ -430,6 +430,7 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _skipFailureSawPaused = false;
   DateTime? _skipFailurePausedAt;
   VeilModeSceneRange? _skipFailureRange;
+  VeilModeSceneRange? _lastSkippedRange;
   bool _recapPauseActive = false;
   int _recapPauseRemainingSec = 0;
   int _recapPauseTotalSec = 0;
@@ -517,6 +518,11 @@ class VeilModeSceneController extends ChangeNotifier {
         _sseClientFactory = sseClientFactory ?? http.Client.new;
 
   bool get isEnabled => _enabled;
+  String? get sessionId => _sessionId;
+  bool get gateSkipped => _gateSkipped;
+  int get audioStreamIndex => _audioStreamIndex;
+  String? get subtitleStreamId => _subtitleStreamId;
+  VeilModeSceneRange? get lastSkippedRange => _lastSkippedRange;
   bool get isInitializing => _isInitializing;
   bool get isReconnecting => _reconnecting;
   bool get skipFailurePaused => _skipFailurePaused;
@@ -1464,6 +1470,7 @@ class VeilModeSceneController extends ChangeNotifier {
       }
 
       _skippedRangeIds.add(match.rangeId);
+      _lastSkippedRange = match;
       if (_disposed || !_enabled || token != _transitionToken) {
         if (token == _transitionToken) _restoreTransitionImmediate();
         return;
@@ -2027,6 +2034,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _ranges = const [];
     _activeRangeId = null;
     _activeRange = null;
+    _lastSkippedRange = null;
     _bannerState = null;
 
     _completeOpeningGate();
@@ -2065,6 +2073,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _activeSkipToken = null;
     _clearSkipFailurePause(restoreTransition: false);
     _skippedRangeIds.clear();
+    _lastSkippedRange = null;
     _lastTickPosMs = null;
     _restoreTransitionImmediate();
 

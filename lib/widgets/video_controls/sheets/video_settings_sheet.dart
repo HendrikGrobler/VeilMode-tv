@@ -24,6 +24,7 @@ import '../../../services/file_picker_service.dart';
 import '../../../services/scoped_player_prefs.dart';
 import '../../../services/settings_service.dart';
 import '../../../services/sleep_timer_service.dart';
+import '../../../services/veilmode_report_service.dart';
 import '../../../services/video_filter_manager.dart';
 import '../../../focus/focusable_wrapper.dart';
 import '../../../utils/dialogs.dart';
@@ -65,6 +66,7 @@ enum _SettingsView {
   veilModeLevel,
   veilModePadding,
   veilModeSubtitleMask,
+  veilModeReport,
 }
 
 class _SettingsMenuItem extends StatelessWidget {
@@ -649,12 +651,17 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
     Future.microtask(() => _state.onCancelAutoHide?.call());
   }
 
+  // VeilMode quick report draft state
+  VeilModeReportTimeWindow _reportWindow = VeilModeReportTimeWindow.last30s;
+  int _reportCapturedPosMs = 0;
+
   void _navigateBack() {
     setState(() {
       _currentView = switch (_currentView) {
         _SettingsView.veilModeLevel ||
         _SettingsView.veilModePadding ||
-        _SettingsView.veilModeSubtitleMask => _SettingsView.veilMode,
+        _SettingsView.veilModeSubtitleMask ||
+        _SettingsView.veilModeReport => _SettingsView.veilMode,
         _ => _SettingsView.menu,
       };
     });
@@ -694,6 +701,8 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
         return 'Mute Padding (This Video)';
       case _SettingsView.veilModeSubtitleMask:
         return 'Subtitle Masking (This Video)';
+      case _SettingsView.veilModeReport:
+        return 'Report VeilMode Issue';
     }
   }
 
@@ -726,6 +735,8 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
         return Symbols.timer_rounded;
       case _SettingsView.veilModeSubtitleMask:
         return Symbols.subtitles_rounded;
+      case _SettingsView.veilModeReport:
+        return Symbols.flag_rounded;
     }
   }
 
@@ -1820,6 +1831,114 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
               },
             ),
         ],
+        if ((sceneCtrl != null && sceneCtrl.isEnabled) || (ctrl != null && ctrl.filterLevel != 'off')) ...[
+          const Divider(height: 1),
+          _SettingsMenuItem(
+            icon: Symbols.flag_rounded,
+            title: 'Report Issue',
+            valueText: 'Quick report',
+            onTap: () {
+              _reportCapturedPosMs = widget.player.currentPosition.inMilliseconds;
+              _reportWindow = VeilModeReportTimeWindow.last30s;
+              _navigateTo(_SettingsView.veilModeReport);
+            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildVeilModeReportView() {
+    final filterCtrl = _state.famvidFilter;
+    final sceneCtrl = _state.veilModeScene;
+    final sceneActive = sceneCtrl != null && sceneCtrl.isEnabled;
+    final filterActive = filterCtrl != null && filterCtrl.filterLevel != 'off';
+    final t = tokens(context);
+
+    final categories = <VeilModeReportCategory>[
+      if (sceneActive) ...[
+        VeilModeReportCategory.missedScene,
+        VeilModeReportCategory.falseSkip,
+        VeilModeReportCategory.skipTiming,
+        VeilModeReportCategory.badRecap,
+      ],
+      if (filterActive) ...[
+        VeilModeReportCategory.missedProfanity,
+        VeilModeReportCategory.falseMute,
+        VeilModeReportCategory.muteTiming,
+      ],
+      VeilModeReportCategory.playbackOther,
+    ];
+
+    return ListView(
+      shrinkWrap: true,
+      children: [
+        FocusableListTile(
+          leading: const AppIcon(Symbols.schedule_rounded, fill: 1, color: Colors.amber),
+          title: const Text('When did it happen?'),
+          subtitle: Text(
+            'Tap to cycle period',
+            style: TextStyle(color: t.textMuted, fontSize: 12),
+          ),
+          trailing: Text(
+            _reportWindow.label,
+            style: const TextStyle(color: Colors.amber, fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          onTap: () {
+            final values = VeilModeReportTimeWindow.values;
+            final nextIdx = (values.indexOf(_reportWindow) + 1) % values.length;
+            setState(() => _reportWindow = values[nextIdx]);
+          },
+        ),
+        const Divider(height: 1),
+        for (final cat in categories)
+          FocusableListTile(
+            leading: AppIcon(
+              cat.isScene
+                  ? Symbols.fast_forward_rounded
+                  : cat.isAudio
+                      ? Symbols.shield_rounded
+                      : Symbols.bug_report_rounded,
+              fill: 1,
+              color: t.textMuted,
+            ),
+            title: Text(cat.label),
+            subtitle: Text(
+              cat.description,
+              style: TextStyle(color: t.textMuted, fontSize: 12),
+            ),
+            onTap: () {
+              final window = _reportWindow;
+              final posMs = _reportCapturedPosMs;
+              final title = _state.mediaTitle ?? _state.metadata?.displayTitle;
+              final ratingKey = _state.ratingKey;
+              final messenger = ScaffoldMessenger.maybeOf(context) ?? rootScaffoldMessengerKey.currentState;
+              OverlaySheetController.of(context).close();
+              unawaited(() async {
+                final res = await VeilModeReportService.submitReport(
+                  category: cat,
+                  timeWindow: window,
+                  positionMs: posMs,
+                  ratingKey: ratingKey,
+                  title: title,
+                  sceneController: sceneCtrl,
+                  filterController: filterCtrl,
+                );
+                if (messenger == null || !messenger.mounted) return;
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      res.ok
+                          ? 'Report saved (${cat.label} · ${window.label})'
+                          : (res.errorMessage ?? 'Could not send report.'),
+                    ),
+                    backgroundColor: res.ok ? Colors.green : Colors.red,
+                    duration: const Duration(seconds: 3),
+                  ),
+                );
+              }());
+            },
+          ),
       ],
     );
   }
@@ -1962,6 +2081,8 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
             return _buildVeilModePaddingView();
           case _SettingsView.veilModeSubtitleMask:
             return _buildVeilModeSubtitleMaskView();
+          case _SettingsView.veilModeReport:
+            return _buildVeilModeReportView();
         }
       }(),
     );
