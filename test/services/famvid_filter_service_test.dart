@@ -1555,5 +1555,158 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 15));
       expect(ctrl.unscannedPauseActive, isTrue);
     });
+
+    test('stopped event exits unscannedPause, resumes playback, and shows warning', () async {
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+      );
+
+      fakePlayer.emitPosition(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(fakePlayer.playingState, isFalse);
+
+      emitSse(sseCtrl, 'stopped', {'sessionId': 's-cov'});
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(fakePlayer.playingState, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+    });
+
+    test('reconnect snapshot applies fresh coverage before ticking playhead', () async {
+      final fakePlayer = _FakePlayer()
+        ..posState = Duration.zero
+        ..playingState = true
+        ..durationState = const Duration(minutes: 5);
+      final sse1 = StreamController<List<int>>.broadcast();
+      final sse2 = StreamController<List<int>>.broadcast();
+      var streamIndex = 0;
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '1',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        initialPauseOnUnscanned: true,
+        httpClient: MockClient((request) async {
+          if (request.url.path == '/v1/scene/session') {
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-cov-reconn',
+                'openingGateReady': true,
+                'gateSkipped': false,
+                'ranges': [],
+                'coveredRanges': [
+                  {'startMs': 0, 'endMs': 60_000},
+                ],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () {
+          final current = streamIndex++ == 0 ? sse1 : sse2;
+          return MockClient.streaming(
+            (_, _) async => http.StreamedResponse(
+              current.stream,
+              200,
+              headers: {'content-type': 'text/event-stream'},
+            ),
+          );
+        },
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sse1.close());
+        unawaited(sse2.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(startPosition: Duration.zero);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Disconnect stream 1 so controller enters reconnecting state (1s backoff)
+      sse1.addError(Exception('transient drop'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.isReconnecting, isTrue);
+
+      // Move playhead into 70s without emitting a tick yet, wait for stream 2 reconnect,
+      // then send fresh snapshot covering [0, 120s)
+      fakePlayer.posState = const Duration(seconds: 70);
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      expect(streamIndex, greaterThanOrEqualTo(2));
+      emitSse(sse2, 'snapshot', {
+        'sessionId': 's-cov-reconn',
+        'openingGateReady': true,
+        'gateSkipped': false,
+        'ranges': [],
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 120_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.isReconnecting, isFalse);
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(fakePlayer.playingState, isTrue);
+      expect(ctrl.bannerState, isNull);
+    });
+
+    test('2x playback speed scales steady-lead coverage check to 2000ms', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+      );
+
+      fakePlayer.rateState = 2.0;
+      fakePlayer.emitPosition(const Duration(milliseconds: 58_500));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedPause);
+    });
+
+    test('scrubbing out of unscannedPause resumes in covered section and re-pauses in uncovered section', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+        scrubSettleDelay: const Duration(milliseconds: 40),
+      );
+
+      // Enter unscanned pause at 90s
+      fakePlayer.emitPosition(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(fakePlayer.playingState, isFalse);
+
+      // Scrub into covered section (20s) and release -> resumes playback!
+      ctrl.setScrubbing(true);
+      fakePlayer.posState = const Duration(seconds: 20);
+      ctrl.notifySeek(const Duration(seconds: 20));
+      ctrl.setScrubbing(false);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(fakePlayer.playingState, isTrue);
+      expect(ctrl.bannerState, isNull);
+
+      // Enter unscanned pause again, then scrub into another uncovered section (150s) -> re-enters pause
+      fakePlayer.emitPosition(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+
+      ctrl.setScrubbing(true);
+      fakePlayer.posState = const Duration(seconds: 150);
+      ctrl.notifySeek(const Duration(seconds: 150));
+      ctrl.setScrubbing(false);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(fakePlayer.playingState, isFalse);
+    });
   });
 }

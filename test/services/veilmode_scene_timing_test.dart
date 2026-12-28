@@ -492,6 +492,15 @@ void main() {
       expect(computeSeekSettleDelayMs('unknown'), 1200);
     });
 
+    test('computeSteadyCoverageLeadMs scales by playback rate and clamps to [500, 4000]', () {
+      expect(computeSteadyCoverageLeadMs(1.0), 1000);
+      expect(computeSteadyCoverageLeadMs(2.0), 2000);
+      expect(computeSteadyCoverageLeadMs(0.5), 500);
+      expect(computeSteadyCoverageLeadMs(0.25), 500);
+      expect(computeSteadyCoverageLeadMs(5.0), 4000);
+      expect(computeSteadyCoverageLeadMs(double.nan), 1000);
+    });
+
     test('evaluateCoverageAtPosition handles telemetry, steady lead, resume hysteresis, and failures', () {
       const covered = [VeilModeCoverageSpan(startMs: 0, endMs: 60_000)];
       const failed = [VeilModeCoverageSpan(startMs: 60_000, endMs: 120_000)];
