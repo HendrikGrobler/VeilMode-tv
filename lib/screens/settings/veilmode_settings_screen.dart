@@ -206,6 +206,8 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
         SettingsService.veilModeScenePaddingSec,
         SettingsService.veilModeSceneLeadWarningSec,
         SettingsService.veilModeSceneShowGateStatus,
+        SettingsService.veilModeScenePauseOnUnscanned,
+        SettingsService.veilModeSceneSeekPauseDelay,
         SettingsService.veilModeSceneBridgeGapSec,
         SettingsService.veilModeSceneIncludeConnectedK,
       ],
@@ -343,6 +345,40 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
                 title: 'Show Gate Check Result',
                 subtitle:
                     'Briefly shows a subtle pill when playback starts indicating whether scene scanning is active or skipped',
+              ),
+              const SettingSwitchTile(
+                pref: SettingsService.veilModeScenePauseOnUnscanned,
+                icon: Symbols.hourglass_top_rounded,
+                title: 'Pause on Unscanned Video',
+                subtitle:
+                    'Pauses at startup and during playback if video has not been scanned yet (off = plays with warning badge)',
+              ),
+              SettingSelectionTile<String>(
+                pref: SettingsService.veilModeSceneSeekPauseDelay,
+                icon: Symbols.speed_rounded,
+                title: 'Seek Settle Delay',
+                subtitleBuilder: (preset) => switch (preset) {
+                  'quick' => 'Quick (0.6 s) — pauses quickly after stepping through video',
+                  'relaxed' => 'Relaxed (2.0 s) — extra time for multiple skips before pausing',
+                  _ => 'Standard (1.2 s) — balanced delay for repeated skip taps',
+                },
+                options: const [
+                  DialogOption(
+                    value: 'quick',
+                    title: 'Quick (0.6 s)',
+                    subtitle: 'Pauses quickly after stepping through video',
+                  ),
+                  DialogOption(
+                    value: 'standard',
+                    title: 'Standard (1.2 s) (Default)',
+                    subtitle: 'Balanced delay for repeated skip taps',
+                  ),
+                  DialogOption(
+                    value: 'relaxed',
+                    title: 'Relaxed (2.0 s)',
+                    subtitle: 'Extra time for multiple skips before pausing',
+                  ),
+                ],
               ),
               SettingSelectionTile<int>(
                 pref: SettingsService.veilModeSceneBridgeGapSec,

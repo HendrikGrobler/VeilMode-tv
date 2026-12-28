@@ -68,6 +68,8 @@ class VeilModeSceneOverlay extends StatelessWidget {
       VeilModeSceneBannerKind.skippedToast => Colors.tealAccent,
       VeilModeSceneBannerKind.recapPause => Colors.tealAccent,
       VeilModeSceneBannerKind.skipFailedPause => Colors.orangeAccent,
+      VeilModeSceneBannerKind.unscannedPause => Colors.amber,
+      VeilModeSceneBannerKind.unscannedWarning => Colors.amberAccent,
       VeilModeSceneBannerKind.degraded => Colors.orangeAccent,
     };
 
@@ -82,12 +84,18 @@ class VeilModeSceneOverlay extends StatelessWidget {
       VeilModeSceneBannerKind.skippedToast => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.recapPause => Symbols.fast_forward_rounded,
       VeilModeSceneBannerKind.skipFailedPause => Symbols.error_outline_rounded,
+      VeilModeSceneBannerKind.unscannedPause => Symbols.hourglass_top_rounded,
+      VeilModeSceneBannerKind.unscannedWarning => Symbols.warning_rounded,
       VeilModeSceneBannerKind.degraded => Symbols.error_outline_rounded,
     };
 
     if (state.kind == VeilModeSceneBannerKind.skipIncoming ||
         state.kind == VeilModeSceneBannerKind.gateStatus) {
       return _buildIncomingWarningPill(context, state);
+    }
+
+    if (state.kind == VeilModeSceneBannerKind.unscannedWarning) {
+      return _buildUnscannedWarningPill(context, state, accent, icon);
     }
 
     if (state.kind == VeilModeSceneBannerKind.recapPause) {
@@ -124,6 +132,7 @@ class VeilModeSceneOverlay extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (state.kind == VeilModeSceneBannerKind.initializing ||
+                          state.kind == VeilModeSceneBannerKind.unscannedPause ||
                           state.kind == VeilModeSceneBannerKind.reconnecting)
                         SizedBox(
                           width: 14,
@@ -229,6 +238,50 @@ class VeilModeSceneOverlay extends StatelessWidget {
                 fontWeight: FontWeight.w500,
                 letterSpacing: 0.1,
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnscannedWarningPill(
+    BuildContext context,
+    VeilModeSceneBannerState state,
+    Color accent,
+    IconData icon,
+  ) {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 16, left: 16, right: 16),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: accent.withValues(alpha: 0.55), width: 1.0),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppIcon(icon, fill: 1, color: accent, size: 14),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    state.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.95),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.1,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),

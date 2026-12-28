@@ -1671,6 +1671,30 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
                       ),
                     FocusableListTile(
                       leading: AppIcon(
+                        Symbols.hourglass_top_rounded,
+                        fill: 1,
+                        color: sceneCtrl.pauseOnUnscanned ? Colors.amber : t.textMuted,
+                      ),
+                      title: const Text('Pause on Unscanned'),
+                      subtitle: Text(
+                        sceneCtrl.pauseOnUnscanned
+                            ? 'Pauses playback if video has not been scanned yet'
+                            : 'Plays with a warning badge in unscanned sections',
+                        style: TextStyle(color: t.textMuted, fontSize: 12),
+                      ),
+                      trailing: Text(
+                        sceneCtrl.pauseOnUnscanned ? 'On' : 'Off',
+                        style: TextStyle(
+                          color: sceneCtrl.pauseOnUnscanned ? Colors.amber : t.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        sceneCtrl.setPauseOnUnscanned(!sceneCtrl.pauseOnUnscanned);
+                      },
+                    ),
+                    FocusableListTile(
+                      leading: AppIcon(
                         Symbols.merge_rounded,
                         fill: 1,
                         color: sceneCtrl.bridgeGapSec > 0 ? Colors.amber : t.textMuted,

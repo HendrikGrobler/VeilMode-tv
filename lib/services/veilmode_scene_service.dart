@@ -73,8 +73,132 @@ enum VeilModeSceneBannerKind {
   skippedToast,
   recapPause,
   skipFailedPause,
+  unscannedPause,
+  unscannedWarning,
   reconnecting,
   degraded,
+}
+
+class VeilModeCoverageSpan {
+  final int startMs;
+  final int endMs;
+
+  const VeilModeCoverageSpan({
+    required this.startMs,
+    required this.endMs,
+  });
+
+  factory VeilModeCoverageSpan.fromJson(Map<String, dynamic> json) {
+    return VeilModeCoverageSpan(
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+enum VeilModeCoverageStatus {
+  covered,
+  unscannedPending,
+  unscannedFailed,
+}
+
+String normalizeSeekPauseDelayPreset(String preset) => switch (preset) {
+      'quick' => 'quick',
+      'relaxed' => 'relaxed',
+      _ => 'standard',
+    };
+
+int computeSeekSettleDelayMs(String preset) => switch (normalizeSeekPauseDelayPreset(preset)) {
+      'quick' => 600,
+      'relaxed' => 2000,
+      _ => 1200,
+    };
+
+/// Evaluates whether playback at [posMs] is covered by completed scene detection.
+/// Returns [VeilModeCoverageStatus.covered] when [gateSkipped] is true or when the
+/// sidecar has not reported coverage telemetry yet (legacy sidecar compatibility).
+VeilModeCoverageStatus evaluateCoverageAtPosition({
+  required int posMs,
+  required int durationMs,
+  required List<VeilModeCoverageSpan> coveredRanges,
+  required List<VeilModeCoverageSpan> failedRanges,
+  required bool gateSkipped,
+  required bool hasCoverageTelemetry,
+  required bool isUnscannedPaused,
+  bool checkSteadyLead = false,
+  int resumeBufferMs = 15000,
+  int steadyLeadMs = 1000,
+}) {
+  if (gateSkipped || !hasCoverageTelemetry) {
+    return VeilModeCoverageStatus.covered;
+  }
+  if (durationMs > 0 && posMs >= durationMs - 500) {
+    return VeilModeCoverageStatus.covered;
+  }
+
+  final safePos = posMs < 0 ? 0 : posMs;
+
+  bool isPosInFailed(int p) {
+    for (final f in failedRanges) {
+      if (p >= f.startMs && p < f.endMs) return true;
+    }
+    return false;
+  }
+
+  bool isCoveredSpan(int start, int end) {
+    final effEnd = durationMs > 0 ? math.min(end, durationMs) : end;
+    if (effEnd <= start) return true;
+    // Allow minor tail rounding near the very end of the file.
+    final clampedEnd = (durationMs > 0 && effEnd >= durationMs - 250)
+        ? math.max(start + 1, durationMs - 250)
+        : effEnd;
+    for (final span in coveredRanges) {
+      if (span.startMs <= start && span.endMs >= clampedEnd) return true;
+    }
+    return false;
+  }
+
+  if (isPosInFailed(safePos)) {
+    return VeilModeCoverageStatus.unscannedFailed;
+  }
+
+  if (isUnscannedPaused) {
+    var targetEnd = durationMs > 0
+        ? math.min(durationMs, safePos + resumeBufferMs)
+        : safePos + resumeBufferMs;
+    // Clamp resume target before any future failed window so a failed chunk never stalls playback forever.
+    for (final f in failedRanges) {
+      if (f.startMs > safePos && f.startMs < targetEnd) {
+        targetEnd = f.startMs;
+      }
+    }
+    if (targetEnd <= safePos) {
+      return isCoveredSpan(safePos, safePos + 1)
+          ? VeilModeCoverageStatus.covered
+          : VeilModeCoverageStatus.unscannedPending;
+    }
+    return isCoveredSpan(safePos, targetEnd)
+        ? VeilModeCoverageStatus.covered
+        : VeilModeCoverageStatus.unscannedPending;
+  }
+
+  if (!isCoveredSpan(safePos, safePos + 1)) {
+    return VeilModeCoverageStatus.unscannedPending;
+  }
+
+  if (checkSteadyLead) {
+    final leadEnd = durationMs > 0
+        ? math.min(durationMs, safePos + steadyLeadMs)
+        : safePos + steadyLeadMs;
+    final overlapsFailed = failedRanges.any(
+      (f) => f.endMs > safePos && f.startMs < leadEnd,
+    );
+    if (!overlapsFailed && !isCoveredSpan(safePos, leadEnd)) {
+      return VeilModeCoverageStatus.unscannedPending;
+    }
+  }
+
+  return VeilModeCoverageStatus.covered;
 }
 
 enum VeilModeSceneTickActionKind {
@@ -451,6 +575,9 @@ class VeilModeSceneController extends ChangeNotifier {
   final Duration autoSkipRetryDelay;
   final Duration skipFailureResumeDebounce;
   final Duration gateStatusDuration;
+  final Duration unscannedPauseTimeout;
+  final Duration scrubSettleDelay;
+  final int? seekSettleDelayMsOverride;
   final http.Client Function() _sseClientFactory;
 
   final String sidecarBaseUrl;
@@ -468,7 +595,9 @@ class VeilModeSceneController extends ChangeNotifier {
   StreamSubscription<bool>? _playingSubscription;
   Timer? _progressTimer;
   Timer? _seekDebounceTimer;
+  Timer? _seekSettleTimer;
   Timer? _initTimeoutTimer;
+  Timer? _unscannedPauseTimeoutTimer;
   Timer? _startToInSceneTimer;
   Timer? _endToastTimer;
   Timer? _degradedToastTimer;
@@ -487,6 +616,18 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _includeConnectedK;
   final int _leadWarningSec;
   final bool _showGateStatus;
+  bool _pauseOnUnscanned;
+  final String _seekPauseDelay;
+  List<VeilModeCoverageSpan> _coveredRanges = const [];
+  List<VeilModeCoverageSpan> _failedRanges = const [];
+  bool _hasCoverageTelemetry = false;
+  bool _isScrubbing = false;
+  bool _seekSettlePending = false;
+  bool _unscannedPauseActive = false;
+  bool _unscannedPauseSawPaused = false;
+  bool _unscannedPauseWasPlaying = false;
+  DateTime? _unscannedPauseStartedAt;
+  bool _unscannedOverrideActive = false;
   bool _skipInProgress = false;
   int? _activeSkipToken;
   bool _skipFailurePaused = false;
@@ -549,6 +690,8 @@ class VeilModeSceneController extends ChangeNotifier {
     bool initialIncludeConnectedK = true,
     int initialLeadWarningSec = 3,
     bool initialShowGateStatus = true,
+    bool initialPauseOnUnscanned = true,
+    String initialSeekPauseDelay = 'standard',
     int initialPaddingSec = 2,
     bool initialSkipSex = true,
     String initialNudityMode = 'all',
@@ -561,6 +704,9 @@ class VeilModeSceneController extends ChangeNotifier {
     this.autoSkipRetryDelay = const Duration(milliseconds: 250),
     this.skipFailureResumeDebounce = const Duration(milliseconds: 500),
     this.gateStatusDuration = const Duration(milliseconds: 3500),
+    this.unscannedPauseTimeout = const Duration(seconds: 25),
+    this.scrubSettleDelay = const Duration(milliseconds: 300),
+    this.seekSettleDelayMsOverride,
   })  : sidecarBaseUrl = sidecarUrl.trim().replaceAll(RegExp(r'/+$'), ''),
         _initiallyEnabled = initiallyEnabled,
         _enabled = initiallyEnabled,
@@ -573,6 +719,8 @@ class VeilModeSceneController extends ChangeNotifier {
         _includeConnectedK = initialIncludeConnectedK,
         _leadWarningSec = initialLeadWarningSec < 0 ? 0 : initialLeadWarningSec,
         _showGateStatus = initialShowGateStatus,
+        _pauseOnUnscanned = initialPauseOnUnscanned,
+        _seekPauseDelay = normalizeSeekPauseDelayPreset(initialSeekPauseDelay),
         _paddingSec = initialPaddingSec.clamp(0, 30),
         _skipSex = initialSkipSex,
         _nudityMode = _normalizeNudityMode(initialNudityMode),
@@ -597,6 +745,10 @@ class VeilModeSceneController extends ChangeNotifier {
   int get bridgeGapSec => _bridgeGapSec;
   bool get includeConnectedK => _includeConnectedK;
   int get leadWarningSec => _leadWarningSec;
+  bool get pauseOnUnscanned => _pauseOnUnscanned;
+  String get seekPauseDelay => _seekPauseDelay;
+  bool get unscannedPauseActive => _unscannedPauseActive;
+  bool get hasCoverageTelemetry => _hasCoverageTelemetry;
   int get paddingSec => _paddingSec;
   bool get skipSex => _skipSex;
   String get nudityMode => _nudityMode;
@@ -664,6 +816,43 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_disposed || _pauseForRecap == enabled) return;
     _pauseForRecap = enabled;
     notifyListeners();
+  }
+
+  void setPauseOnUnscanned(bool enabled) {
+    if (_disposed || _pauseOnUnscanned == enabled) return;
+    _pauseOnUnscanned = enabled;
+    if (!enabled) {
+      if (_unscannedPauseActive) {
+        final shouldResume = _unscannedPauseWasPlaying;
+        _exitUnscannedPause(resumePlayback: shouldResume, setOverride: false);
+      }
+      _updateUnscannedWarningOnly(player.currentPosition.inMilliseconds);
+    } else if (_enabled && !_isInitializing && !_reconnecting) {
+      _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+    }
+    notifyListeners();
+  }
+
+  /// Tracks timeline seek-bar scrubbing so playback is never paused mid-scrub.
+  void setScrubbing(bool scrubbing) {
+    if (_disposed || !_enabled || _isScrubbing == scrubbing) return;
+    _isScrubbing = scrubbing;
+    _seekSettleTimer?.cancel();
+    _seekSettleTimer = null;
+    if (scrubbing) {
+      _seekSettlePending = true;
+      if (_unscannedPauseActive) {
+        _exitUnscannedPause(resumePlayback: false, setOverride: false);
+      }
+    } else {
+      _seekSettlePending = true;
+      _seekSettleTimer = Timer(scrubSettleDelay, () {
+        _seekSettleTimer = null;
+        if (_disposed || !_enabled || _isScrubbing) return;
+        _seekSettlePending = false;
+        _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+      });
+    }
   }
 
   Future<void> setSkipSex(bool enabled) async {
@@ -795,6 +984,9 @@ class VeilModeSceneController extends ChangeNotifier {
             _ranges = _parseRanges(decoded['ranges']);
             shouldNotify = true;
           }
+          if (_applyCoveragePayload(decoded)) {
+            shouldNotify = true;
+          }
           if (decoded.containsKey('gateSkipped') || decoded.containsKey('gatePending')) {
             final nextGatePending = decoded['gatePending'] == true;
             final nextGateSkipped = decoded['gateSkipped'] == true && !nextGatePending;
@@ -863,8 +1055,8 @@ class VeilModeSceneController extends ChangeNotifier {
     notifyListeners();
     await _startSession(
       startPosition: player.currentPosition,
-      pauseDuringInit: true,
-      showInitBanner: true,
+      pauseDuringInit: _pauseOnUnscanned,
+      showInitBanner: _pauseOnUnscanned,
       bypassCache: true,
     );
   }
@@ -914,8 +1106,8 @@ class VeilModeSceneController extends ChangeNotifier {
     }
     await _startSession(
       startPosition: startPosition,
-      pauseDuringInit: !holdControlledExternally,
-      showInitBanner: true,
+      pauseDuringInit: _pauseOnUnscanned && !holdControlledExternally,
+      showInitBanner: _pauseOnUnscanned,
     );
   }
 
@@ -935,8 +1127,8 @@ class VeilModeSceneController extends ChangeNotifier {
       notifyListeners();
       await _startSession(
         startPosition: player.currentPosition,
-        pauseDuringInit: true,
-        showInitBanner: true,
+        pauseDuringInit: _pauseOnUnscanned,
+        showInitBanner: _pauseOnUnscanned,
       );
     } else {
       await _stopSession(resumeIfPausedForInit: true);
@@ -997,6 +1189,10 @@ class VeilModeSceneController extends ChangeNotifier {
         appLogger.w('[VeilModeScene] Opening gate timed out; resuming playback');
         _finishInit(gen, resumePlayback: true, timedOut: true);
       });
+    } else if (!_pauseOnUnscanned) {
+      _isInitializing = false;
+      _completeOpeningGate();
+      _showUnscannedWarningPill('Unscanned · Scanning ahead…');
     }
 
     try {
@@ -1060,6 +1256,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
       _sessionId = sessionId;
       _ranges = _parseRanges(payload['ranges']);
+      _applyCoveragePayload(payload);
       final openingGateReady = payload['openingGateReady'] == true;
       final gateSkipped = payload['gateSkipped'] == true;
       final degraded = payload['degraded'] == true;
@@ -1067,7 +1264,7 @@ class VeilModeSceneController extends ChangeNotifier {
       _reconnectAttempts = 0;
 
       _skippedRangeIds.clear();
-    _lastTickPosMs = null;
+      _lastTickPosMs = null;
       unawaited(_positionSubscription?.cancel());
       _positionSubscription = player.streams.position.listen(_onPositionTick);
       unawaited(_playingSubscription?.cancel());
@@ -1075,6 +1272,18 @@ class VeilModeSceneController extends ChangeNotifier {
 
       if (openingGateReady) {
         _finishInit(gen, resumePlayback: true, degraded: degraded);
+        if (!_hasCoverageTelemetry &&
+            _bannerState?.kind == VeilModeSceneBannerKind.unscannedWarning) {
+          _bannerState = null;
+          notifyListeners();
+        }
+      } else if (!showInitBanner) {
+        if (_hasCoverageTelemetry) {
+          _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+        } else if (_bannerState?.kind == VeilModeSceneBannerKind.unscannedWarning) {
+          _bannerState = null;
+          notifyListeners();
+        }
       }
 
       if (_debugHudEnabled) {
@@ -1146,6 +1355,10 @@ class VeilModeSceneController extends ChangeNotifier {
       _onPositionTick(player.currentPosition);
       if (wasInit) {
         _showGateStatusPill();
+      } else if (_gateSkipped &&
+          _bannerState?.kind == VeilModeSceneBannerKind.unscannedWarning) {
+        _bannerState = null;
+        notifyListeners();
       }
     }
   }
@@ -1157,6 +1370,7 @@ class VeilModeSceneController extends ChangeNotifier {
         _skipInProgress ||
         _recapPauseActive ||
         _skipFailurePaused ||
+        _unscannedPauseActive ||
         _bannerState != null) {
       return;
     }
@@ -1276,6 +1490,22 @@ class VeilModeSceneController extends ChangeNotifier {
       continueAfterSkipFailure(resumePlayback: false);
       return;
     }
+    if (_unscannedPauseActive) {
+      if (!isPlaying) {
+        _unscannedPauseSawPaused = true;
+        return;
+      }
+      final started = _unscannedPauseStartedAt;
+      if (!_unscannedPauseSawPaused &&
+          started != null &&
+          DateTime.now().difference(started) < skipFailureResumeDebounce) {
+        return;
+      }
+      // User pressed Play while waiting for scan — override for this contiguous unscanned stretch.
+      _exitUnscannedPause(resumePlayback: false, setOverride: true);
+      _showUnscannedWarningPill('Unscanned · Scanning ahead…');
+      return;
+    }
     if (!isPlaying || !_recapPauseActive) return;
     final started = _recapPauseStartedAt;
     if (started != null && DateTime.now().difference(started) < const Duration(milliseconds: 500)) {
@@ -1383,10 +1613,198 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
+  void _showUnscannedWarningPill(String title) {
+    if (_disposed) return;
+    final cur = _bannerState;
+    if (cur != null &&
+        cur.kind != VeilModeSceneBannerKind.unscannedWarning &&
+        cur.kind != VeilModeSceneBannerKind.gateStatus) {
+      return;
+    }
+    if (cur?.kind == VeilModeSceneBannerKind.gateStatus) {
+      _gateStatusTimer?.cancel();
+      _gateStatusTimer = null;
+    }
+    if (cur?.kind == VeilModeSceneBannerKind.unscannedWarning && cur?.title == title) {
+      return;
+    }
+    _bannerState = VeilModeSceneBannerState(
+      kind: VeilModeSceneBannerKind.unscannedWarning,
+      title: title,
+    );
+    notifyListeners();
+  }
+
+  void _updateUnscannedWarningOnly(int posMs) {
+    if (_disposed || !_enabled || !_hasCoverageTelemetry) return;
+    final status = evaluateCoverageAtPosition(
+      posMs: posMs,
+      durationMs: player.state.duration.inMilliseconds,
+      coveredRanges: _coveredRanges,
+      failedRanges: _failedRanges,
+      gateSkipped: _gateSkipped,
+      hasCoverageTelemetry: _hasCoverageTelemetry,
+      isUnscannedPaused: false,
+    );
+    if (status == VeilModeCoverageStatus.covered) {
+      if (_bannerState?.kind == VeilModeSceneBannerKind.unscannedWarning) {
+        _bannerState = null;
+        notifyListeners();
+      }
+    } else if (status == VeilModeCoverageStatus.unscannedFailed) {
+      _showUnscannedWarningPill('Unscanned · Detection unavailable here');
+    } else {
+      _showUnscannedWarningPill('Unscanned · Scanning ahead…');
+    }
+  }
+
+  void _enterUnscannedPause(Duration position) {
+    if (_disposed || _unscannedPauseActive) return;
+    _gateStatusTimer?.cancel();
+    _gateStatusTimer = null;
+    _endToastTimer?.cancel();
+    _endToastTimer = null;
+    _unscannedPauseActive = true;
+    _unscannedPauseSawPaused = false;
+    _unscannedPauseWasPlaying = true;
+    _unscannedPauseStartedAt = DateTime.now();
+
+    _bannerState = VeilModeSceneBannerState(
+      kind: VeilModeSceneBannerKind.unscannedPause,
+      title: 'Scanning ahead…',
+      summary: 'Waiting for scene detection · Press Play to continue anyway',
+      timeSpanLabel: formatSceneMs(position.inMilliseconds),
+    );
+    notifyListeners();
+
+    unawaited(player.pause().catchError((Object e) {
+      appLogger.d('[VeilModeScene] Pause for unscanned video failed: $e');
+    }));
+
+    _unscannedPauseTimeoutTimer?.cancel();
+    _unscannedPauseTimeoutTimer = Timer(unscannedPauseTimeout, () {
+      _unscannedPauseTimeoutTimer = null;
+      if (_disposed || !_enabled || !_unscannedPauseActive) return;
+      appLogger.w('[VeilModeScene] Unscanned pause timed out; resuming with warning');
+      final shouldResume = _unscannedPauseWasPlaying;
+      _exitUnscannedPause(resumePlayback: shouldResume, setOverride: true);
+      _showUnscannedWarningPill('Unscanned · Detection unavailable here');
+    });
+  }
+
+  void _exitUnscannedPause({required bool resumePlayback, required bool setOverride}) {
+    _unscannedPauseTimeoutTimer?.cancel();
+    _unscannedPauseTimeoutTimer = null;
+    final wasActive = _unscannedPauseActive;
+    _unscannedPauseActive = false;
+    _unscannedPauseSawPaused = false;
+    _unscannedPauseWasPlaying = false;
+    _unscannedPauseStartedAt = null;
+    if (setOverride) {
+      _unscannedOverrideActive = true;
+    }
+    if (wasActive && _bannerState?.kind == VeilModeSceneBannerKind.unscannedPause) {
+      _bannerState = null;
+      notifyListeners();
+    }
+    if (resumePlayback && !_disposed) {
+      unawaited(player.play().catchError((Object e) {
+        appLogger.d('[VeilModeScene] Resume after unscanned pause failed: $e');
+      }));
+    }
+  }
+
+  void _evaluateCoverageAt(Duration position, {required bool isSteadyPlayback}) {
+    if (_disposed ||
+        !_enabled ||
+        _isInitializing ||
+        _reconnecting ||
+        _skipInProgress ||
+        _recapPauseActive ||
+        _skipFailurePaused) {
+      return;
+    }
+    if (!_hasCoverageTelemetry) return;
+
+    final status = evaluateCoverageAtPosition(
+      posMs: position.inMilliseconds,
+      durationMs: player.state.duration.inMilliseconds,
+      coveredRanges: _coveredRanges,
+      failedRanges: _failedRanges,
+      gateSkipped: _gateSkipped,
+      hasCoverageTelemetry: _hasCoverageTelemetry,
+      isUnscannedPaused: _unscannedPauseActive,
+      checkSteadyLead: isSteadyPlayback &&
+          !_seekSettlePending &&
+          !_isScrubbing &&
+          player.state.playing &&
+          _pauseOnUnscanned &&
+          !_unscannedOverrideActive,
+    );
+
+    switch (status) {
+      case VeilModeCoverageStatus.covered:
+        _unscannedOverrideActive = false;
+        if (_unscannedPauseActive) {
+          final wasPlaying = _unscannedPauseWasPlaying;
+          _exitUnscannedPause(resumePlayback: false, setOverride: false);
+          final eval = evaluateScenePosition(
+            ranges: _ranges,
+            posMs: player.currentPosition.inMilliseconds,
+            leadWarningSec: _leadWarningSec,
+            autoSkipEnabled: _autoSkipEnabled,
+            skippedRangeIds: _skippedRangeIds,
+            recapPauseActive: _recapPauseActive,
+            preSkipLeadMs: (_autoSkipEnabled && wasPlaying)
+                ? computePreSkipLeadMediaMs(player.state.rate)
+                : 0,
+          );
+          if (_autoSkipEnabled && eval.kind == VeilModeSceneTickActionKind.enterRange) {
+            unawaited(_executeAutoSkip(eval.range!, overrideWasPlaying: wasPlaying));
+            return;
+          }
+          if (wasPlaying && !_disposed) {
+            unawaited(player.play().catchError((Object e) {
+              appLogger.d('[VeilModeScene] Resume after coverage ready failed: $e');
+            }));
+          }
+          _onPositionTick(player.currentPosition);
+        } else if (_bannerState?.kind == VeilModeSceneBannerKind.unscannedWarning) {
+          _bannerState = null;
+          notifyListeners();
+        }
+      case VeilModeCoverageStatus.unscannedFailed:
+        if (_unscannedPauseActive) {
+          _exitUnscannedPause(resumePlayback: _unscannedPauseWasPlaying, setOverride: true);
+        }
+        _showUnscannedWarningPill('Unscanned · Detection unavailable here');
+      case VeilModeCoverageStatus.unscannedPending:
+        if (_unscannedPauseActive) {
+          return;
+        }
+        if (_pauseOnUnscanned &&
+            !_unscannedOverrideActive &&
+            !_seekSettlePending &&
+            !_isScrubbing &&
+            player.state.playing) {
+          _enterUnscannedPause(position);
+        } else {
+          _showUnscannedWarningPill('Unscanned · Scanning ahead…');
+        }
+    }
+  }
+
   /// Debounced seek notification so the sidecar cancels obsolete jobs and prioritizes the new playhead.
   void notifySeek(Duration position) {
     if (_disposed || !_enabled || _sessionId == null) return;
 
+    final wasUnscannedPaused = _unscannedPauseActive;
+    final resumeFromUnscannedPause = _unscannedPauseWasPlaying;
+    if (wasUnscannedPaused) {
+      _exitUnscannedPause(resumePlayback: resumeFromUnscannedPause, setOverride: false);
+    }
+
+    _unscannedOverrideActive = false;
     _lastTickPosMs = null;
     _skipInProgress = false;
     _activeSkipToken = null;
@@ -1404,10 +1822,25 @@ class VeilModeSceneController extends ChangeNotifier {
     _gateStatusTimer = null;
     if (_bannerState != null &&
         _bannerState!.kind != VeilModeSceneBannerKind.initializing &&
-        _bannerState!.kind != VeilModeSceneBannerKind.reconnecting) {
+        _bannerState!.kind != VeilModeSceneBannerKind.reconnecting &&
+        _bannerState!.kind != VeilModeSceneBannerKind.unscannedWarning) {
       _bannerState = null;
       notifyListeners();
     }
+
+    _seekSettlePending = true;
+    _seekSettleTimer?.cancel();
+    _seekSettleTimer = null;
+    if (!_isScrubbing) {
+      final settleMs = seekSettleDelayMsOverride ?? computeSeekSettleDelayMs(_seekPauseDelay);
+      _seekSettleTimer = Timer(Duration(milliseconds: settleMs), () {
+        _seekSettleTimer = null;
+        if (_disposed || !_enabled || _isScrubbing) return;
+        _seekSettlePending = false;
+        _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+      });
+    }
+    _updateUnscannedWarningOnly(position.inMilliseconds);
 
     _seekDebounceTimer?.cancel();
     _seekDebounceTimer = Timer(const Duration(milliseconds: 350), () {
@@ -1417,7 +1850,7 @@ class VeilModeSceneController extends ChangeNotifier {
     });
   }
 
-  Future<void> _executeAutoSkip(VeilModeSceneRange match) async {
+  Future<void> _executeAutoSkip(VeilModeSceneRange match, {bool? overrideWasPlaying}) async {
     if (_disposed || !_enabled || _skipInProgress) return;
     _skipInProgress = true;
     _activeRangeId = null;
@@ -1433,7 +1866,7 @@ class VeilModeSceneController extends ChangeNotifier {
 
     final token = ++_transitionToken;
     _activeSkipToken = token;
-    final wasPlaying = player.state.playing;
+    final wasPlaying = overrideWasPlaying ?? player.state.playing;
     final curPosMs = player.currentPosition.inMilliseconds;
     final alreadyInside = curPosMs >= match.startMs;
     final durMs = player.state.duration.inMilliseconds;
@@ -1669,6 +2102,11 @@ class VeilModeSceneController extends ChangeNotifier {
     }
     if (!_enabled || _isInitializing || _reconnecting || _skipFailurePaused) return;
 
+    if (_unscannedPauseActive) {
+      _evaluateCoverageAt(position, isSteadyPlayback: false);
+      return;
+    }
+
     // Refresh recap text live if SSE updated the range we're paused on.
     if (_recapPauseActive && _recapPauseRange != null) {
       for (final r in _ranges) {
@@ -1759,6 +2197,10 @@ class VeilModeSceneController extends ChangeNotifier {
           _bannerState = null;
         }
         unawaited(_executeAutoSkip(match));
+        return;
+      }
+      if (eval.kind == VeilModeSceneTickActionKind.none) {
+        _evaluateCoverageAt(position, isSteadyPlayback: true);
       }
       return;
     }
@@ -1848,10 +2290,16 @@ class VeilModeSceneController extends ChangeNotifier {
       } else if (_bannerState != null &&
           _bannerState!.kind != VeilModeSceneBannerKind.initializing &&
           _bannerState!.kind != VeilModeSceneBannerKind.reconnecting &&
-          _bannerState!.kind != VeilModeSceneBannerKind.degraded) {
+          _bannerState!.kind != VeilModeSceneBannerKind.degraded &&
+          _bannerState!.kind != VeilModeSceneBannerKind.unscannedWarning &&
+          _bannerState!.kind != VeilModeSceneBannerKind.unscannedPause) {
         _bannerState = null;
         notifyListeners();
       }
+    }
+
+    if (eval.kind == VeilModeSceneTickActionKind.none && _activeRangeId == null) {
+      _evaluateCoverageAt(position, isSteadyPlayback: true);
     }
   }
 
@@ -2081,11 +2529,21 @@ class VeilModeSceneController extends ChangeNotifier {
       return;
     }
 
+    if (eventName == 'coverage_update') {
+      if (_applyCoveragePayload(payload) && !_isInitializing && !_reconnecting) {
+        _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+      }
+      return;
+    }
+
     if (payload.containsKey('ranges')) {
       _ranges = _parseRanges(payload['ranges']);
-      if (!_isInitializing && !_reconnecting) {
-        _onPositionTick(player.currentPosition);
-      }
+    }
+    final coverageUpdated = _applyCoveragePayload(payload);
+    if ((payload.containsKey('ranges') || coverageUpdated) &&
+        !_isInitializing &&
+        !_reconnecting) {
+      _onPositionTick(player.currentPosition);
     }
 
     final degraded = payload['degraded'] == true;
@@ -2097,6 +2555,20 @@ class VeilModeSceneController extends ChangeNotifier {
       }
       _finishInit(generation, resumePlayback: true, degraded: degraded);
     }
+  }
+
+  bool _applyCoveragePayload(Map<String, dynamic> payload) {
+    var updated = false;
+    if (payload.containsKey('coveredRanges')) {
+      _hasCoverageTelemetry = true;
+      _coveredRanges = _parseCoverageSpans(payload['coveredRanges']);
+      updated = true;
+    }
+    if (payload.containsKey('failedRanges')) {
+      _failedRanges = _parseCoverageSpans(payload['failedRanges']);
+      updated = true;
+    }
+    return updated;
   }
 
   Future<void> _stopSession({required bool resumeIfPausedForInit}) async {
@@ -2134,6 +2606,20 @@ class VeilModeSceneController extends ChangeNotifier {
     _progressTimer = null;
     _seekDebounceTimer?.cancel();
     _seekDebounceTimer = null;
+    _seekSettleTimer?.cancel();
+    _seekSettleTimer = null;
+    _unscannedPauseTimeoutTimer?.cancel();
+    _unscannedPauseTimeoutTimer = null;
+    _seekSettlePending = false;
+    _isScrubbing = false;
+    _unscannedPauseActive = false;
+    _unscannedPauseSawPaused = false;
+    _unscannedPauseWasPlaying = false;
+    _unscannedPauseStartedAt = null;
+    _unscannedOverrideActive = false;
+    _coveredRanges = const [];
+    _failedRanges = const [];
+    _hasCoverageTelemetry = false;
     _startToInSceneTimer?.cancel();
     _startToInSceneTimer = null;
     _endToastTimer?.cancel();
@@ -2239,6 +2725,17 @@ class VeilModeSceneController extends ChangeNotifier {
     for (final item in raw) {
       if (item is Map<String, dynamic>) {
         out.add(VeilModeSceneRange.fromJson(item));
+      }
+    }
+    return out;
+  }
+
+  static List<VeilModeCoverageSpan> _parseCoverageSpans(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <VeilModeCoverageSpan>[];
+    for (final item in raw) {
+      if (item is Map<String, dynamic>) {
+        out.add(VeilModeCoverageSpan.fromJson(item));
       }
     }
     return out;

@@ -60,6 +60,16 @@ class _FakePlayer implements Player {
   @override
   PlayerStreams get streams => fakeStreams;
 
+  void emitPosition(Duration position) {
+    posState = position;
+    fakeStreams.positionCtrl.add(position);
+  }
+
+  void emitPlaying(bool playing) {
+    playingState = playing;
+    fakeStreams.playingCtrl.add(playing);
+  }
+
   @override
   Duration get currentPosition => posState;
 
@@ -1157,6 +1167,255 @@ void main() {
         skipSex: false,
         nudityMode: 'off',
       );
+      expect(ctrl.bannerState, isNull);
+    });
+  });
+
+  group('Pause on unscanned video & seek settle', () {
+    Future<(VeilModeSceneController, _FakePlayer, StreamController<List<int>>)>
+        startCoverageController({
+      required List<Map<String, int>> initialCovered,
+      List<Map<String, int>> initialFailed = const [],
+      bool includeCoverageKeys = true,
+      bool openingGateReady = true,
+      bool pauseOnUnscanned = true,
+      bool autoSkipEnabled = false,
+      int seekSettleDelayMs = 60,
+      Duration scrubSettleDelay = const Duration(milliseconds: 40),
+      Duration startPos = Duration.zero,
+    }) async {
+      final fakePlayer = _FakePlayer()
+        ..posState = startPos
+        ..playingState = true
+        ..durationState = const Duration(minutes: 5);
+
+      final sseCtrl = StreamController<List<int>>.broadcast();
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/scene/session') {
+          final body = <String, dynamic>{
+            'sessionId': 's-cov',
+            'openingGateReady': openingGateReady,
+            'gateSkipped': false,
+            'ranges': [],
+          };
+          if (includeCoverageKeys) {
+            body['coveredRanges'] = initialCovered;
+            body['failedRanges'] = initialFailed;
+          }
+          return http.Response(jsonEncode(body), 200);
+        }
+        return http.Response('{"ok":true}', 200);
+      });
+
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '1',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        initialAutoSkipEnabled: autoSkipEnabled,
+        initialPauseForRecap: false,
+        initialPauseOnUnscanned: pauseOnUnscanned,
+        seekSettleDelayMsOverride: seekSettleDelayMs,
+        scrubSettleDelay: scrubSettleDelay,
+        skipFailureResumeDebounce: const Duration(milliseconds: 20),
+        httpClient: mockClient,
+        sseClientFactory: () => MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            sseCtrl.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          ),
+        ),
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sseCtrl.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(startPosition: startPos);
+      return (ctrl, fakePlayer, sseCtrl);
+    }
+
+    void emitSse(StreamController<List<int>> sseCtrl, String event, Map<String, dynamic> data) {
+      sseCtrl.add(utf8.encode('event: $event\ndata: ${jsonEncode(data)}\n\n'));
+    }
+
+    test('steady playback pauses at uncovered edge and auto-resumes on coverage_update', () async {
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+      );
+      expect(ctrl.unscannedPauseActive, isFalse);
+
+      fakePlayer.emitPosition(const Duration(milliseconds: 59_500));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedPause);
+      expect(fakePlayer.playingState, isFalse);
+
+      // Only 60-65s covered is not enough for 15s resume hysteresis
+      emitSse(sseCtrl, 'coverage_update', {
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 65_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isTrue);
+
+      // Extending to 120s satisfies the 15s buffer -> auto-resumes!
+      emitSse(sseCtrl, 'coverage_update', {
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 120_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(fakePlayer.playingState, isTrue);
+      expect(ctrl.bannerState, isNull);
+    });
+
+    test('repeated notifySeek taps debounce pausing while showing warning pill', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+        seekSettleDelayMs: 90,
+      );
+
+      fakePlayer.posState = const Duration(seconds: 90);
+      ctrl.notifySeek(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+
+      // Second tap resets settle timer
+      fakePlayer.posState = const Duration(seconds: 120);
+      ctrl.notifySeek(const Duration(seconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ctrl.unscannedPauseActive, isFalse);
+
+      // After full settle delay without more seeks -> pauses
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedPause);
+    });
+
+    test('scrubbing suppresses pause until scrub ends', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+        scrubSettleDelay: const Duration(milliseconds: 50),
+      );
+
+      ctrl.setScrubbing(true);
+      fakePlayer.posState = const Duration(seconds: 150);
+      ctrl.notifySeek(const Duration(seconds: 150));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+
+      ctrl.setScrubbing(false);
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(ctrl.unscannedPauseActive, isTrue);
+    });
+
+    test('manual Play overrides unscannedPause and re-arms once covered', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+      );
+
+      fakePlayer.emitPosition(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.unscannedPauseActive, isTrue);
+
+      // Player emits paused confirmation, then user presses Play
+      fakePlayer.emitPlaying(false);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      fakePlayer.emitPlaying(true);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+
+      // Subsequent ticks in same uncovered region do not re-pause
+      fakePlayer.emitPosition(const Duration(seconds: 95));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.unscannedPauseActive, isFalse);
+
+      // Entering covered region clears warning and re-arms pause for future uncovered regions
+      fakePlayer.emitPosition(const Duration(seconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.bannerState, isNull);
+
+      fakePlayer.emitPosition(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.unscannedPauseActive, isTrue);
+    });
+
+    test('pauseOnUnscanned=false skips startup hold and plays with warning badge', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: const [],
+        openingGateReady: false,
+        pauseOnUnscanned: false,
+      );
+
+      expect(ctrl.isInitializing, isFalse);
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(fakePlayer.playingState, isTrue);
+      expect(ctrl.bannerState?.kind, VeilModeSceneBannerKind.unscannedWarning);
+    });
+
+    test('auto-skip jumps past newly discovered scene before unpausing from unscannedPause', () async {
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: const [],
+        autoSkipEnabled: true,
+        startPos: const Duration(seconds: 100),
+      );
+
+      fakePlayer.emitPosition(const Duration(seconds: 100));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(fakePlayer.playingState, isFalse);
+
+      emitSse(sseCtrl, 'scene_update', {
+        'ranges': [
+          {
+            'rangeId': 'r-landed',
+            'category': 'sexual_activity',
+            'startMs': 95_000,
+            'endMs': 130_000,
+            'rawStartMs': 95_000,
+            'rawEndMs': 130_000,
+          },
+        ],
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 180_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(ctrl.unscannedPauseActive, isFalse);
+      expect(fakePlayer.seekCalls, contains(const Duration(milliseconds: 130_250)));
+    });
+
+    test('legacy sidecar without coveredRanges never triggers unscanned pause or warning', () async {
+      final (ctrl, fakePlayer, _) = await startCoverageController(
+        initialCovered: const [],
+        includeCoverageKeys: false,
+      );
+
+      expect(ctrl.hasCoverageTelemetry, isFalse);
+      fakePlayer.emitPosition(const Duration(seconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(ctrl.unscannedPauseActive, isFalse);
       expect(ctrl.bannerState, isNull);
     });
   });

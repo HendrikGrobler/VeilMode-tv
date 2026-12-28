@@ -267,10 +267,12 @@ extension _PlexVideoControlsPlaybackInputMethods on _PlexVideoControlsState {
 
   void _holdTimelineScrub() {
     widget.chromeController.hold(PlayerChromeHold.scrub);
+    widget.veilModeScene?.setScrubbing(true);
   }
 
   void _releaseTimelineScrub() {
     widget.chromeController.release(PlayerChromeHold.scrub);
+    widget.veilModeScene?.setScrubbing(false);
   }
 
   bool get _isTouchTapSuppressed {

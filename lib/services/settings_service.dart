@@ -920,6 +920,8 @@ class SettingsService extends BaseSharedPreferencesService {
   static const veilModeSceneIncludeConnectedK = BoolPref('veilmode_scene_include_connected_k', defaultValue: true);
   static const veilModeSceneLeadWarningSec = IntPref('veilmode_scene_lead_warning_sec', defaultValue: 3);
   static const veilModeSceneShowGateStatus = BoolPref('veilmode_scene_show_gate_status', defaultValue: true);
+  static const veilModeScenePauseOnUnscanned = BoolPref('veilmode_scene_pause_on_unscanned', defaultValue: true);
+  static const veilModeSceneSeekPauseDelay = StringPref('veilmode_scene_seek_pause_delay', defaultValue: 'standard');
   static const veilModeScenePaddingSec = IntPref('veilmode_scene_padding_sec', defaultValue: 2);
   static const veilModeSceneSkipSex = BoolPref('veilmode_scene_skip_sex', defaultValue: true);
   static const veilModeSceneNudityMode = StringPref('veilmode_scene_nudity_mode', defaultValue: 'all');
@@ -1604,6 +1606,8 @@ class SettingsService extends BaseSharedPreferencesService {
     veilModeSceneIncludeConnectedK,
     veilModeSceneLeadWarningSec,
     veilModeSceneShowGateStatus,
+    veilModeScenePauseOnUnscanned,
+    veilModeSceneSeekPauseDelay,
     veilModeScenePaddingSec,
     veilModeSceneSkipSex,
     veilModeSceneNudityMode,

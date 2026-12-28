@@ -168,6 +168,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final plexToken = mediaClient.config.token;
     if (plexToken == null || plexToken.isEmpty) return false;
     if (!settingsService.read(SettingsService.veilModeSceneDetectionEnabled)) return false;
+    if (!settingsService.read(SettingsService.veilModeScenePauseOnUnscanned)) return false;
     final skipSex = settingsService.read(SettingsService.veilModeSceneSkipSex);
     final nudityMode = settingsService.read(SettingsService.veilModeSceneNudityMode);
     if (!skipSex && nudityMode == 'off') return false;
@@ -219,6 +220,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     final includeConnectedK = settingsService.read(SettingsService.veilModeSceneIncludeConnectedK);
     final leadWarningSec = settingsService.read(SettingsService.veilModeSceneLeadWarningSec);
     final showGateStatus = settingsService.read(SettingsService.veilModeSceneShowGateStatus);
+    final pauseOnUnscanned = settingsService.read(SettingsService.veilModeScenePauseOnUnscanned);
+    final seekPauseDelay = settingsService.read(SettingsService.veilModeSceneSeekPauseDelay);
     final paddingSec = settingsService.read(SettingsService.veilModeScenePaddingSec);
     final skipSex = settingsService.read(SettingsService.veilModeSceneSkipSex);
     final nudityMode = settingsService.read(SettingsService.veilModeSceneNudityMode);
@@ -241,6 +244,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       initialIncludeConnectedK: includeConnectedK,
       initialLeadWarningSec: leadWarningSec,
       initialShowGateStatus: showGateStatus,
+      initialPauseOnUnscanned: pauseOnUnscanned,
+      initialSeekPauseDelay: seekPauseDelay,
       initialPaddingSec: paddingSec,
       initialSkipSex: skipSex,
       initialNudityMode: nudityMode,

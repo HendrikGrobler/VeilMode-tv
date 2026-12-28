@@ -484,5 +484,157 @@ void main() {
         'Skipped 2m 15s · includes aftermath',
       );
     });
+
+    test('computeSeekSettleDelayMs maps quick, standard, relaxed, and unknown fallback', () {
+      expect(computeSeekSettleDelayMs('quick'), 600);
+      expect(computeSeekSettleDelayMs('standard'), 1200);
+      expect(computeSeekSettleDelayMs('relaxed'), 2000);
+      expect(computeSeekSettleDelayMs('unknown'), 1200);
+    });
+
+    test('evaluateCoverageAtPosition handles telemetry, steady lead, resume hysteresis, and failures', () {
+      const covered = [VeilModeCoverageSpan(startMs: 0, endMs: 60_000)];
+      const failed = [VeilModeCoverageSpan(startMs: 60_000, endMs: 120_000)];
+
+      // Legacy sidecar without coverage telemetry always reports covered
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 5000,
+          durationMs: 300_000,
+          coveredRanges: const [],
+          failedRanges: const [],
+          gateSkipped: false,
+          hasCoverageTelemetry: false,
+          isUnscannedPaused: false,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+
+      // Gate-skipped session always reports covered
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 250_000,
+          durationMs: 300_000,
+          coveredRanges: const [],
+          failedRanges: const [],
+          gateSkipped: true,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: false,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+
+      // Inside covered range without steady lead
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 59_500,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: const [],
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: false,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+
+      // Steady 1s lead catches uncovered boundary
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 59_500,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: const [],
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: false,
+          checkSteadyLead: true,
+        ),
+        VeilModeCoverageStatus.unscannedPending,
+      );
+
+      // Steady lead does NOT prematurely pause before a known failed window
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 59_500,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: failed,
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: false,
+          checkSteadyLead: true,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+
+      // Inside failed window reports unscannedFailed
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 65_000,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: failed,
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: false,
+        ),
+        VeilModeCoverageStatus.unscannedFailed,
+      );
+
+      // Paused resume hysteresis requires 15s runway ahead
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 50_000,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: const [],
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: true,
+        ),
+        VeilModeCoverageStatus.unscannedPending,
+      );
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 45_000,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: const [],
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: true,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+
+      // Future failed window clamps resume target so playback does not stall forever
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 50_000,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: failed,
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: true,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+
+      // End-of-video tolerance
+      expect(
+        evaluateCoverageAtPosition(
+          posMs: 299_600,
+          durationMs: 300_000,
+          coveredRanges: covered,
+          failedRanges: const [],
+          gateSkipped: false,
+          hasCoverageTelemetry: true,
+          isUnscannedPaused: true,
+        ),
+        VeilModeCoverageStatus.covered,
+      );
+    });
   });
 }
