@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../services/settings_service.dart';
+import '../../services/veilmode_health_service.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/setting_tile.dart';
 import '../../widgets/settings_builder.dart';
@@ -26,8 +29,31 @@ String _maskModeShortLabel(String mode) => switch (mode) {
 /// Top-level VeilMode hub with dedicated sub-screens for Scene Detection and
 /// Profanity Filtering. All settings remain configurable even when auto-enable
 /// is off globally so defaults apply whenever a feature is toggled per video.
-class VeilModeSettingsScreen extends StatelessWidget {
+class VeilModeSettingsScreen extends StatefulWidget {
   const VeilModeSettingsScreen({super.key});
+
+  @override
+  State<VeilModeSettingsScreen> createState() => _VeilModeSettingsScreenState();
+}
+
+class _VeilModeSettingsScreenState extends State<VeilModeSettingsScreen> {
+  bool _testingSidecar = false;
+  VeilModeHealthCheckResult? _healthResult;
+  String? _testedUrl;
+
+  Future<void> _runSidecarHealthCheck(String url) async {
+    if (_testingSidecar || url.trim().isEmpty) return;
+    setState(() {
+      _testingSidecar = true;
+    });
+    final result = await testVeilModeSidecarConnection(url);
+    if (!mounted) return;
+    setState(() {
+      _testingSidecar = false;
+      _healthResult = result;
+      _testedUrl = url;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -100,7 +126,10 @@ class VeilModeSettingsScreen extends StatelessWidget {
             ),
             SettingsGroup(
               title: 'Connection',
-              children: [_sidecarUrlTile(context)],
+              children: [
+                _sidecarUrlTile(context),
+                _testSidecarTile(context),
+              ],
             ),
             SettingsGroup(
               title: 'Developer',
@@ -178,10 +207,83 @@ class VeilModeSettingsScreen extends StatelessWidget {
           );
           controller.dispose();
           if (saved != null) {
+            final changed = saved != currentUrl;
             await SettingsService.instance.write(SettingsService.famvidSidecarUrl, saved);
+            if (changed && mounted) {
+              setState(() {
+                _healthResult = null;
+                _testedUrl = null;
+              });
+            }
           }
         },
       ),
+    );
+  }
+
+  Widget _testSidecarTile(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: SettingsService.instance.listenable(SettingsService.famvidSidecarUrl),
+      builder: (context, currentUrl, _) {
+        final hasUrl = currentUrl.trim().isNotEmpty;
+        final result = _testedUrl == currentUrl ? _healthResult : null;
+
+        final Widget leading;
+        if (_testingSidecar) {
+          leading = const SizedBox(
+            width: 24,
+            height: 24,
+            child: Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        } else if (result != null) {
+          leading = Icon(
+            result.ok ? Symbols.check_circle_rounded : Symbols.error_rounded,
+            color: result.ok ? Colors.greenAccent : Colors.orangeAccent,
+          );
+        } else {
+          leading = const Icon(Symbols.network_check_rounded);
+        }
+
+        final String subtitleText;
+        Color? subtitleColor;
+        if (!hasUrl) {
+          subtitleText = 'Set a Sidecar Service URL above first';
+        } else if (_testingSidecar) {
+          subtitleText = 'Checking ${currentUrl.trim().replaceAll(RegExp(r'/+$'), '')}/health…';
+        } else if (result != null) {
+          subtitleText = '${result.title} — ${result.detail}';
+          subtitleColor = result.ok ? Colors.greenAccent : Colors.orangeAccent;
+        } else {
+          subtitleText = 'Verify the sidecar is reachable';
+        }
+
+        return FocusableListTile(
+          leading: leading,
+          title: const Text('Test Connection'),
+          subtitle: Text(
+            subtitleText,
+            style: subtitleColor != null ? TextStyle(color: subtitleColor) : null,
+          ),
+          trailing: Text(
+            _testingSidecar ? 'Testing…' : 'Test',
+            style: TextStyle(
+              color: !hasUrl || _testingSidecar
+                  ? Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.45)
+                  : Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          onTap: (!hasUrl || _testingSidecar)
+              ? null
+              : () => unawaited(_runSidecarHealthCheck(currentUrl)),
+        );
+      },
     );
   }
 }
