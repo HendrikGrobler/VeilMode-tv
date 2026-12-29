@@ -6,6 +6,7 @@ import '../../mpv/mpv.dart';
 import '../../models/livetv_capture_buffer.dart';
 import '../../media/media_source_info.dart';
 import '../../services/scrub_preview_source.dart';
+import '../../services/veilmode_scene_service.dart';
 import '../../utils/desktop_window_padding.dart';
 import '../../utils/platform_detector.dart';
 import '../../i18n/strings.g.dart';
@@ -87,6 +88,9 @@ class MobileVideoControls extends StatefulWidget {
   /// Returns true when a global touch position belongs to the parent edge-adjustment zone.
   final bool Function(Offset globalPosition)? isInEdgeAdjustmentZone;
 
+  /// Optional VeilMode scene controller for timeline scanned coverage segments.
+  final VeilModeSceneController? veilModeScene;
+
   const MobileVideoControls({
     super.key,
     required this.player,
@@ -123,6 +127,7 @@ class MobileVideoControls extends StatefulWidget {
     this.chromeController,
     this.onStripVisibilityChanged,
     this.isInEdgeAdjustmentZone,
+    this.veilModeScene,
   });
 
   @override
@@ -449,6 +454,7 @@ class _MobileVideoControlsState extends State<MobileVideoControls> with SingleTi
           enabled: widget.canControl,
           showFinishTime: true,
           thumbnailDataBuilder: widget.thumbnailDataBuilder,
+          veilModeScene: widget.veilModeScene,
         ),
       ),
     );

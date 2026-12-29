@@ -20,6 +20,8 @@ class TimelineSlider extends StatefulWidget {
   final Duration position;
   final Duration duration;
   final List<BufferRange> bufferRanges;
+  final List<BufferRange> scannedRanges;
+  final List<BufferRange> failedRanges;
   final List<MediaChapter> chapters;
   final bool chaptersLoaded;
   final bool showChapterMarkersOnTimeline;
@@ -55,6 +57,8 @@ class TimelineSlider extends StatefulWidget {
     required this.position,
     required this.duration,
     this.bufferRanges = const [],
+    this.scannedRanges = const [],
+    this.failedRanges = const [],
     required this.chapters,
     required this.chaptersLoaded,
     this.showChapterMarkersOnTimeline = true,
@@ -341,6 +345,8 @@ class _TimelineSliderState extends State<TimelineSlider> {
                   child: CustomPaint(
                     painter: BufferRangePainter(
                       ranges: widget.bufferRanges,
+                      scannedRanges: widget.scannedRanges,
+                      failedRanges: widget.failedRanges,
                       duration: widget.duration,
                       chapters: widget.chaptersLoaded && widget.showChapterMarkersOnTimeline
                           ? widget.chapters

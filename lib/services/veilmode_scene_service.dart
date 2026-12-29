@@ -94,6 +94,17 @@ class VeilModeCoverageSpan {
       endMs: (json['endMs'] as num?)?.toInt() ?? 0,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VeilModeCoverageSpan &&
+          runtimeType == other.runtimeType &&
+          startMs == other.startMs &&
+          endMs == other.endMs;
+
+  @override
+  int get hashCode => Object.hash(startMs, endMs);
 }
 
 enum VeilModeCoverageStatus {
@@ -760,6 +771,10 @@ class VeilModeSceneController extends ChangeNotifier {
   String get seekPauseDelay => _seekPauseDelay;
   bool get unscannedPauseActive => _unscannedPauseActive;
   bool get hasCoverageTelemetry => _hasCoverageTelemetry;
+  List<VeilModeCoverageSpan> get coveredRanges =>
+      List<VeilModeCoverageSpan>.unmodifiable(_coveredRanges);
+  List<VeilModeCoverageSpan> get failedRanges =>
+      List<VeilModeCoverageSpan>.unmodifiable(_failedRanges);
   int get paddingSec => _paddingSec;
   bool get skipSex => _skipSex;
   String get nudityMode => _nudityMode;
@@ -2615,8 +2630,11 @@ class VeilModeSceneController extends ChangeNotifier {
     }
 
     if (eventName == 'coverage_update') {
-      if (_applyCoveragePayload(payload) && !_isInitializing) {
-        _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+      if (_applyCoveragePayload(payload)) {
+        if (!_isInitializing) {
+          _evaluateCoverageAt(player.currentPosition, isSteadyPlayback: false);
+        }
+        notifyListeners();
       }
       return;
     }
@@ -2629,7 +2647,7 @@ class VeilModeSceneController extends ChangeNotifier {
         !_isInitializing) {
       _onPositionTick(player.currentPosition);
     }
-    if (reconnectedSnapshot) {
+    if (coverageUpdated || reconnectedSnapshot) {
       notifyListeners();
     }
 
@@ -2647,13 +2665,19 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _applyCoveragePayload(Map<String, dynamic> payload) {
     var updated = false;
     if (payload.containsKey('coveredRanges')) {
-      _hasCoverageTelemetry = true;
-      _coveredRanges = _parseCoverageSpans(payload['coveredRanges']);
-      updated = true;
+      final nextCovered = _parseCoverageSpans(payload['coveredRanges']);
+      if (!_hasCoverageTelemetry || !listEquals(_coveredRanges, nextCovered)) {
+        _hasCoverageTelemetry = true;
+        _coveredRanges = nextCovered;
+        updated = true;
+      }
     }
     if (payload.containsKey('failedRanges')) {
-      _failedRanges = _parseCoverageSpans(payload['failedRanges']);
-      updated = true;
+      final nextFailed = _parseCoverageSpans(payload['failedRanges']);
+      if (!listEquals(_failedRanges, nextFailed)) {
+        _failedRanges = nextFailed;
+        updated = true;
+      }
     }
     return updated;
   }

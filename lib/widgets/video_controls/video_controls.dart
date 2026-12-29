@@ -1397,6 +1397,7 @@ class _PlexVideoControlsState extends State<PlexVideoControls>
                                                       showQueueTab: canShowQueue,
                                                       onQueueItemSelected: canShowQueue ? _onQueueItemSelected : null,
                                                       chromeController: widget.chromeController,
+                                                      veilModeScene: widget.veilModeScene,
                                                       onStripVisibilityChanged: (visible) {
                                                         if (visible) {
                                                           widget.chromeController.setContentStripVisible(true);

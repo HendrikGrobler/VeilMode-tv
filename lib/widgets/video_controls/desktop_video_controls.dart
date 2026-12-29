@@ -758,6 +758,7 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
               thumbnailDataBuilder: widget.thumbnailDataBuilder,
               showKeyRepeatThumbnail: _showKeyRepeatThumbnail,
               previewPosition: _timelineSeek.pendingPosition,
+              veilModeScene: _trackControlsState.veilModeScene,
             ),
           ],
           Focus(

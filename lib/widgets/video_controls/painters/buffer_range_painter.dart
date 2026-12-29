@@ -5,13 +5,22 @@ import '../../../media/media_source_info.dart';
 import '../../../mpv/models.dart';
 
 /// Custom painter that draws a segmented background track (split at chapter
-/// boundaries) and buffered range bars on the video timeline slider.
+/// boundaries), buffered range bars, and optional VeilMode scanned/failed
+/// coverage segments on the video timeline slider.
 class BufferRangePainter extends CustomPainter {
   final List<BufferRange> ranges;
+  final List<BufferRange> scannedRanges;
+  final List<BufferRange> failedRanges;
   final Duration duration;
   final List<MediaChapter> chapters;
 
-  BufferRangePainter({required this.ranges, required this.duration, this.chapters = const []});
+  BufferRangePainter({
+    required this.ranges,
+    this.scannedRanges = const [],
+    this.failedRanges = const [],
+    required this.duration,
+    this.chapters = const [],
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -59,22 +68,50 @@ class BufferRangePainter extends CustomPainter {
       ..color = Colors.white.withValues(alpha: 0.5)
       ..style = PaintingStyle.fill;
 
-    for (final range in ranges) {
-      final bufLeft = (range.start.inMilliseconds / durationMs).clamp(0.0, 1.0) * size.width;
-      final bufRight = (range.end.inMilliseconds / durationMs).clamp(0.0, 1.0) * size.width;
-      if (bufRight <= bufLeft) continue;
+    _paintRanges(canvas, size, segments, durationMs, y, trackHeight, radius, ranges, bufPaint);
 
-      // Clip buffer to each segment it overlaps
+    if (scannedRanges.isNotEmpty) {
+      final scannedPaint = Paint()
+        ..color = Colors.tealAccent.withValues(alpha: 0.52)
+        ..style = PaintingStyle.fill;
+      _paintRanges(canvas, size, segments, durationMs, y, trackHeight, radius, scannedRanges, scannedPaint);
+    }
+
+    if (failedRanges.isNotEmpty) {
+      final failedPaint = Paint()
+        ..color = Colors.orangeAccent.withValues(alpha: 0.68)
+        ..style = PaintingStyle.fill;
+      _paintRanges(canvas, size, segments, durationMs, y, trackHeight, radius, failedRanges, failedPaint);
+    }
+  }
+
+  void _paintRanges(
+    Canvas canvas,
+    Size size,
+    List<(double, double)> segments,
+    double durationMs,
+    double y,
+    double trackHeight,
+    double radius,
+    List<BufferRange> targetRanges,
+    Paint paint,
+  ) {
+    for (final range in targetRanges) {
+      final rangeLeft = (range.start.inMilliseconds / durationMs).clamp(0.0, 1.0) * size.width;
+      final rangeRight = (range.end.inMilliseconds / durationMs).clamp(0.0, 1.0) * size.width;
+      if (rangeRight <= rangeLeft) continue;
+
+      // Clip range to each segment it overlaps
       for (final (segLeft, segRight) in segments) {
-        final clippedLeft = bufLeft.clamp(segLeft, segRight);
-        final clippedRight = bufRight.clamp(segLeft, segRight);
+        final clippedLeft = rangeLeft.clamp(segLeft, segRight);
+        final clippedRight = rangeRight.clamp(segLeft, segRight);
         if (clippedRight <= clippedLeft) continue;
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromLTWH(clippedLeft, y, clippedRight - clippedLeft, trackHeight),
             Radius.circular(radius),
           ),
-          bufPaint,
+          paint,
         );
       }
     }
@@ -84,6 +121,8 @@ class BufferRangePainter extends CustomPainter {
   bool shouldRepaint(BufferRangePainter oldDelegate) {
     return oldDelegate.duration != duration ||
         !listEquals(oldDelegate.ranges, ranges) ||
+        !listEquals(oldDelegate.scannedRanges, scannedRanges) ||
+        !listEquals(oldDelegate.failedRanges, failedRanges) ||
         !_chapterSplitsEqual(oldDelegate.chapters, chapters);
   }
 

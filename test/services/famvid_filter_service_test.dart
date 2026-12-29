@@ -1708,5 +1708,56 @@ void main() {
       expect(ctrl.unscannedPauseActive, isTrue);
       expect(fakePlayer.playingState, isFalse);
     });
+
+    test('coverage getters expose live updates, equality works, and identical payloads do not re-notify', () async {
+      expect(
+        const VeilModeCoverageSpan(startMs: 0, endMs: 60_000),
+        equals(const VeilModeCoverageSpan(startMs: 0, endMs: 60_000)),
+      );
+      expect(
+        const VeilModeCoverageSpan(startMs: 0, endMs: 60_000),
+        isNot(equals(const VeilModeCoverageSpan(startMs: 0, endMs: 120_000))),
+      );
+
+      final (ctrl, fakePlayer, sseCtrl) = await startCoverageController(
+        initialCovered: [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+      );
+      // Playback sits well inside already-covered region (10s)
+      fakePlayer.posState = const Duration(seconds: 10);
+
+      expect(ctrl.coveredRanges, const [VeilModeCoverageSpan(startMs: 0, endMs: 60_000)]);
+      expect(ctrl.failedRanges, isEmpty);
+
+      var notifications = 0;
+      ctrl.addListener(() => notifications++);
+
+      // Identical payload must NOT trigger a redundant notifyListeners()
+      emitSse(sseCtrl, 'coverage_update', {
+        'sessionId': 's-cov',
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 60_000},
+        ],
+        'failedRanges': [],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(notifications, 0);
+
+      // Growing coveredRanges + adding failedRanges notifies immediately even though playhead is covered
+      emitSse(sseCtrl, 'coverage_update', {
+        'sessionId': 's-cov',
+        'coveredRanges': [
+          {'startMs': 0, 'endMs': 120_000},
+        ],
+        'failedRanges': [
+          {'startMs': 120_000, 'endMs': 180_000},
+        ],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(notifications, 1);
+      expect(ctrl.coveredRanges, const [VeilModeCoverageSpan(startMs: 0, endMs: 120_000)]);
+      expect(ctrl.failedRanges, const [VeilModeCoverageSpan(startMs: 120_000, endMs: 180_000)]);
+    });
   });
 }

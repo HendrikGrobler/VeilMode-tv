@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../mpv/mpv.dart';
 import '../../../media/media_source_info.dart';
 import '../../../services/scrub_preview_source.dart';
+import '../../../services/veilmode_scene_service.dart';
 import '../../../utils/formatters.dart';
 import 'finish_time_builder.dart';
 import 'timeline_slider.dart';
@@ -50,6 +51,10 @@ class VideoTimelineBar extends StatelessWidget {
   /// Optional UI-only position used while a remote/keyboard seek is pending.
   final Duration? previewPosition;
 
+  /// Optional VeilMode scene controller used to paint processed/failed coverage
+  /// segments directly onto the timeline track.
+  final VeilModeSceneController? veilModeScene;
+
   const VideoTimelineBar({
     super.key,
     required this.player,
@@ -69,6 +74,7 @@ class VideoTimelineBar extends StatelessWidget {
     this.thumbnailDataBuilder,
     this.showKeyRepeatThumbnail = false,
     this.previewPosition,
+    this.veilModeScene,
   });
 
   @override
@@ -170,10 +176,50 @@ class VideoTimelineBar extends StatelessWidget {
   }
 
   Widget _buildSlider(Duration position, Duration duration, List<BufferRange> bufferRanges) {
+    final scene = veilModeScene;
+    if (scene == null) {
+      return _buildTimelineSlider(position, duration, bufferRanges, const [], const []);
+    }
+    return ListenableBuilder(
+      listenable: scene,
+      builder: (context, _) {
+        final showCoverage = scene.isEnabled && !scene.gateSkipped && scene.hasCoverageTelemetry;
+        final scannedRanges = showCoverage
+            ? [
+                for (final span in scene.coveredRanges)
+                  BufferRange(
+                    start: Duration(milliseconds: span.startMs),
+                    end: Duration(milliseconds: span.endMs),
+                  ),
+              ]
+            : const <BufferRange>[];
+        final failedRanges = showCoverage
+            ? [
+                for (final span in scene.failedRanges)
+                  BufferRange(
+                    start: Duration(milliseconds: span.startMs),
+                    end: Duration(milliseconds: span.endMs),
+                  ),
+              ]
+            : const <BufferRange>[];
+        return _buildTimelineSlider(position, duration, bufferRanges, scannedRanges, failedRanges);
+      },
+    );
+  }
+
+  Widget _buildTimelineSlider(
+    Duration position,
+    Duration duration,
+    List<BufferRange> bufferRanges,
+    List<BufferRange> scannedRanges,
+    List<BufferRange> failedRanges,
+  ) {
     return TimelineSlider(
       position: position,
       duration: duration,
       bufferRanges: bufferRanges,
+      scannedRanges: scannedRanges,
+      failedRanges: failedRanges,
       chapters: chapters,
       chaptersLoaded: chaptersLoaded,
       showChapterMarkersOnTimeline: showChapterMarkersOnTimeline,
