@@ -694,7 +694,7 @@ class VeilModeSceneController extends ChangeNotifier {
     required bool initiallyEnabled,
     int audioStreamIndex = 0,
     String? subtitleStreamId,
-    bool initialAutoSkipEnabled = false,
+    bool initialAutoSkipEnabled = true,
     bool initialPauseForRecap = true,
     String initialRecapDuration = 'standard',
     int initialBridgeGapSec = 10,
@@ -801,26 +801,6 @@ class VeilModeSceneController extends ChangeNotifier {
       'extended' => (2.0 + words / 2.8).round().clamp(5, 12),
       _ => (1.4 + words / 3.8).round().clamp(3, 8),
     };
-  }
-
-  void setAutoSkipEnabled(bool enabled) {
-    if (_disposed || _autoSkipEnabled == enabled) return;
-    _autoSkipEnabled = enabled;
-    if (!enabled) {
-      _skipInProgress = false;
-      _activeSkipToken = null;
-      _clearSkipFailurePause(restoreTransition: false);
-      _restoreTransitionImmediate();
-      _cancelRecapPause(resumePlayback: false);
-      _skippedRangeIds.clear();
-      _lastTickPosMs = null;
-    } else {
-      _activeRangeId = null;
-      _activeRange = null;
-      _startToInSceneTimer?.cancel();
-      _startToInSceneTimer = null;
-    }
-    notifyListeners();
   }
 
   void setPauseForRecap(bool enabled) {

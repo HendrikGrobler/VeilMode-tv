@@ -1602,9 +1602,7 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
                     ),
                     title: const Text('Scene Detection'),
                     subtitle: Text(
-                      sceneCtrl.autoSkipEnabled
-                          ? 'Auto-skips flagged scenes for this video'
-                          : 'Shows skip preview indicators for this video',
+                      'Automatically skips flagged scenes for this video',
                       style: TextStyle(color: t.textMuted, fontSize: 12),
                     ),
                     trailing: Text(
@@ -1624,51 +1622,26 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
                   if (sceneCtrl.isEnabled) ...[
                     FocusableListTile(
                       leading: AppIcon(
-                        Symbols.skip_next_rounded,
+                        Symbols.pause_circle_rounded,
                         fill: 1,
-                        color: sceneCtrl.autoSkipEnabled ? Colors.tealAccent : t.textMuted,
+                        color: sceneCtrl.pauseForRecap ? Colors.tealAccent : t.textMuted,
                       ),
-                      title: const Text('Auto-Skip'),
+                      title: const Text('Pause for Recap'),
                       subtitle: Text(
-                        sceneCtrl.autoSkipEnabled
-                            ? 'Automatically jumps past flagged scenes'
-                            : 'Preview banners only (no skipping)',
+                        'Briefly pauses after skip to display the recap',
                         style: TextStyle(color: t.textMuted, fontSize: 12),
                       ),
                       trailing: Text(
-                        sceneCtrl.autoSkipEnabled ? 'On' : 'Preview',
+                        sceneCtrl.pauseForRecap ? 'On' : 'Off',
                         style: TextStyle(
-                          color: sceneCtrl.autoSkipEnabled ? Colors.tealAccent : t.textMuted,
+                          color: sceneCtrl.pauseForRecap ? Colors.tealAccent : t.textMuted,
                           fontSize: 14,
                         ),
                       ),
                       onTap: () {
-                        sceneCtrl.setAutoSkipEnabled(!sceneCtrl.autoSkipEnabled);
+                        sceneCtrl.setPauseForRecap(!sceneCtrl.pauseForRecap);
                       },
                     ),
-                    if (sceneCtrl.autoSkipEnabled)
-                      FocusableListTile(
-                        leading: AppIcon(
-                          Symbols.pause_circle_rounded,
-                          fill: 1,
-                          color: sceneCtrl.pauseForRecap ? Colors.tealAccent : t.textMuted,
-                        ),
-                        title: const Text('Pause for Recap'),
-                        subtitle: Text(
-                          'Briefly pauses after skip to display the recap',
-                          style: TextStyle(color: t.textMuted, fontSize: 12),
-                        ),
-                        trailing: Text(
-                          sceneCtrl.pauseForRecap ? 'On' : 'Off',
-                          style: TextStyle(
-                            color: sceneCtrl.pauseForRecap ? Colors.tealAccent : t.textMuted,
-                            fontSize: 14,
-                          ),
-                        ),
-                        onTap: () {
-                          sceneCtrl.setPauseForRecap(!sceneCtrl.pauseForRecap);
-                        },
-                      ),
                     FocusableListTile(
                       leading: AppIcon(
                         Symbols.hourglass_top_rounded,

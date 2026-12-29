@@ -276,15 +276,13 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
         settings.SettingsService.famvidFilterRulesJson,
         settings.SettingsService.famvidFilterProfile,
         settings.SettingsService.veilModeSceneDetectionEnabled,
-        settings.SettingsService.veilModeSceneAutoSkipEnabled,
         settings.SettingsService.veilModeSceneSkipSex,
         settings.SettingsService.veilModeSceneNudityMode,
       ],
       builder: (context) {
         final profanityOn = _settingsService.read(settings.SettingsService.famvidFilterEnabled);
         final sceneOn = _settingsService.read(settings.SettingsService.veilModeSceneDetectionEnabled);
-        final autoSkip = _settingsService.read(settings.SettingsService.veilModeSceneAutoSkipEnabled);
-        final sceneLabel = sceneOn ? (autoSkip ? 'On (Auto-skip)' : 'On (Preview)') : 'Manual';
+        final sceneLabel = sceneOn ? 'On' : 'Manual';
         final profanityLabel = profanityOn ? 'On' : 'Manual';
         final subtitle = 'Scene: $sceneLabel · Profanity: $profanityLabel';
 

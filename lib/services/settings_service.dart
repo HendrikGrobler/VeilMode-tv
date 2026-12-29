@@ -913,7 +913,6 @@ class SettingsService extends BaseSharedPreferencesService {
 
   /// VeilMode scene detection (Smart Skip).
   static const veilModeSceneDetectionEnabled = BoolPref('veilmode_scene_detection_enabled', defaultValue: false);
-  static const veilModeSceneAutoSkipEnabled = BoolPref('veilmode_scene_auto_skip_enabled', defaultValue: false);
   static const veilModeScenePauseForRecap = BoolPref('veilmode_scene_pause_for_recap', defaultValue: true);
   static const veilModeSceneRecapDuration = StringPref('veilmode_scene_recap_duration', defaultValue: 'standard');
   static const veilModeSceneBridgeGapSec = IntPref('veilmode_scene_bridge_gap_sec', defaultValue: 10);
@@ -1599,7 +1598,6 @@ class SettingsService extends BaseSharedPreferencesService {
     famvidSubtitleMaskMode,
     famvidPreferExternalSrt,
     veilModeSceneDetectionEnabled,
-    veilModeSceneAutoSkipEnabled,
     veilModeScenePauseForRecap,
     veilModeSceneRecapDuration,
     veilModeSceneBridgeGapSec,

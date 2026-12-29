@@ -213,7 +213,6 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
 
     final sidecarUrl = settingsService.read(SettingsService.famvidSidecarUrl);
     final initiallyEnabled = settingsService.read(SettingsService.veilModeSceneDetectionEnabled);
-    final autoSkipEnabled = settingsService.read(SettingsService.veilModeSceneAutoSkipEnabled);
     final pauseForRecap = settingsService.read(SettingsService.veilModeScenePauseForRecap);
     final recapDuration = settingsService.read(SettingsService.veilModeSceneRecapDuration);
     final bridgeGapSec = settingsService.read(SettingsService.veilModeSceneBridgeGapSec);
@@ -237,7 +236,6 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       initiallyEnabled: initiallyEnabled,
       audioStreamIndex: audioStreamIndex,
       subtitleStreamId: subtitleStreamId,
-      initialAutoSkipEnabled: autoSkipEnabled,
       initialPauseForRecap: pauseForRecap,
       initialRecapDuration: recapDuration,
       initialBridgeGapSec: bridgeGapSec,

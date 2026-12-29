@@ -39,7 +39,6 @@ class VeilModeSettingsScreen extends StatelessWidget {
         SettingsService.famvidMutePadMs,
         SettingsService.famvidSubtitleMaskMode,
         SettingsService.veilModeSceneDetectionEnabled,
-        SettingsService.veilModeSceneAutoSkipEnabled,
         SettingsService.veilModeSceneSkipSex,
         SettingsService.veilModeSceneNudityMode,
         SettingsService.veilModeScenePaddingSec,
@@ -50,7 +49,6 @@ class VeilModeSettingsScreen extends StatelessWidget {
       builder: (context) {
         final svc = SettingsService.instance;
         final sceneOn = svc.read(SettingsService.veilModeSceneDetectionEnabled);
-        final autoSkip = svc.read(SettingsService.veilModeSceneAutoSkipEnabled);
         final skipSex = svc.read(SettingsService.veilModeSceneSkipSex);
         final nudityMode = svc.read(SettingsService.veilModeSceneNudityMode);
         final padSec = svc.read(SettingsService.veilModeScenePaddingSec);
@@ -60,7 +58,7 @@ class VeilModeSettingsScreen extends StatelessWidget {
         ];
         final contentSummary = contentParts.isEmpty ? 'No categories' : contentParts.join(' + ');
         final sceneSummary =
-            '${sceneOn ? 'Auto-on' : 'Manual per video'} · ${autoSkip ? 'Auto-skip' : 'Preview'} · $contentSummary · ${padSec}s pad';
+            '${sceneOn ? 'Auto-on' : 'Manual per video'} · $contentSummary · ${padSec}s pad';
 
         final profanityOn = svc.read(SettingsService.famvidFilterEnabled);
         final mutePadMs = svc.read(SettingsService.famvidMutePadMs);
@@ -200,7 +198,6 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
         SettingsService.veilModeSceneDetectionEnabled,
         SettingsService.veilModeSceneSkipSex,
         SettingsService.veilModeSceneNudityMode,
-        SettingsService.veilModeSceneAutoSkipEnabled,
         SettingsService.veilModeScenePauseForRecap,
         SettingsService.veilModeSceneRecapDuration,
         SettingsService.veilModeScenePaddingSec,
@@ -269,17 +266,11 @@ class VeilModeSceneSettingsScreen extends StatelessWidget {
             title: 'Behavior & Timing',
             children: [
               const SettingSwitchTile(
-                pref: SettingsService.veilModeSceneAutoSkipEnabled,
-                icon: Symbols.skip_next_rounded,
-                title: 'Auto-Skip Flagged Scenes',
-                subtitle: 'Automatically jumps past flagged scenes (off = preview banners only)',
-              ),
-              const SettingSwitchTile(
                 pref: SettingsService.veilModeScenePauseForRecap,
                 icon: Symbols.pause_circle_rounded,
                 title: 'Pause to Show Recap',
                 subtitle:
-                    'Applies when Auto-Skip is on: pauses briefly to show a plain recap, then fades back in',
+                    'Pauses briefly after skipping a scene to show a plain recap, then fades back in',
               ),
               SettingSelectionTile<String>(
                 pref: SettingsService.veilModeSceneRecapDuration,
