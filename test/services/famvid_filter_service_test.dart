@@ -1759,5 +1759,70 @@ void main() {
       expect(ctrl.coveredRanges, const [VeilModeCoverageSpan(startMs: 0, endMs: 120_000)]);
       expect(ctrl.failedRanges, const [VeilModeCoverageSpan(startMs: 120_000, endMs: 180_000)]);
     });
+
+    test('controllers send mediaId/partId and FamvidFilterController surfaces sidecar 500 message', () async {
+      final fakePlayer = _FakePlayer();
+      Map<String, dynamic>? capturedFilterBody;
+      Map<String, dynamic>? capturedSceneBody;
+      String? capturedError;
+
+      final filterCtrl = FamvidFilterController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '14689',
+        mediaId: '29071',
+        partId: '29281',
+        profileId: 'family_default',
+        player: fakePlayer,
+        onError: (msg) => capturedError = msg,
+        httpClient: MockClient((req) async {
+          capturedFilterBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({'error': 'SESSION_ERROR', 'message': 'Part file unreadable'}),
+            500,
+          );
+        }),
+      );
+      addTearDown(() {
+        filterCtrl.dispose();
+        fakePlayer.fakeStreams.close();
+      });
+
+      await filterCtrl.start(startPosition: Duration.zero);
+      expect(capturedFilterBody?['mediaId'], '29071');
+      expect(capturedFilterBody?['partId'], '29281');
+      expect(capturedError, 'Part file unreadable');
+
+      final sceneCtrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '14689',
+        mediaId: '29071',
+        partId: '29281',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/v1/scene/session') {
+            capturedSceneBody = jsonDecode(req.body) as Map<String, dynamic>;
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-mv',
+                'openingGateReady': true,
+                'gateSkipped': true,
+                'ranges': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+      );
+      addTearDown(sceneCtrl.dispose);
+
+      await sceneCtrl.initializeIfEnabled(startPosition: Duration.zero);
+      expect(capturedSceneBody?['mediaId'], '29071');
+      expect(capturedSceneBody?['partId'], '29281');
+    });
   });
 }

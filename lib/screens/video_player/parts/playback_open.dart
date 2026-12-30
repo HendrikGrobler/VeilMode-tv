@@ -115,6 +115,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     required MediaItem metadata,
     required MediaServerClient? mediaClient,
     required Duration startPosition,
+    String? mediaId,
+    String? partId,
   }) {
     _famvidFilter?.dispose();
     _famvidFilter = null;
@@ -138,6 +140,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       plexToken: plexToken,
       plexAccountToken: mediaClient.plexAccountToken,
       ratingKey: metadata.id,
+      mediaId: mediaId,
+      partId: partId,
       profileId: profileId,
       filterRules: rules.toSidecarJson(),
       padBeforeMs: padMs,
@@ -201,6 +205,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     required bool holdControlledExternally,
     int audioStreamIndex = 0,
     String? subtitleStreamId,
+    String? mediaId,
+    String? partId,
   }) {
     _veilModeScene?.dispose();
     _veilModeScene = null;
@@ -232,6 +238,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       plexToken: plexToken,
       plexAccountToken: mediaClient.plexAccountToken,
       ratingKey: metadata.id,
+      mediaId: mediaId,
+      partId: partId,
       player: currentPlayer,
       initiallyEnabled: initiallyEnabled,
       audioStreamIndex: audioStreamIndex,
@@ -1349,6 +1357,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       preferredAudioTrack: preferredAudioTrack,
     );
     final sceneSubtitleStreamId = openSubtitleSelection.primarySourceStreamId?.toString();
+    final selectedMediaId = result.selectedVersion?.id;
+    final selectedPartId = result.mediaInfo?.partId?.toString();
 
     _startFamvidFilterForItem(
       currentPlayer: currentPlayer,
@@ -1356,6 +1366,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       metadata: metadata,
       mediaClient: mediaClient(),
       startPosition: resumePosition() ?? Duration.zero,
+      mediaId: selectedMediaId,
+      partId: selectedPartId,
     );
     _startVeilModeSceneForItem(
       currentPlayer: currentPlayer,
@@ -1366,6 +1378,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       holdControlledExternally: sceneHoldPlaybackStart,
       audioStreamIndex: sceneAudioStreamIndex,
       subtitleStreamId: sceneSubtitleStreamId,
+      mediaId: selectedMediaId,
+      partId: selectedPartId,
     );
 
     // Track manager: owns track selection and Plex immediate stream writes.

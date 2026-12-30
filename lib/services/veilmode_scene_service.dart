@@ -605,6 +605,8 @@ class VeilModeSceneController extends ChangeNotifier {
   final String plexToken;
   final String? plexAccountToken;
   final String ratingKey;
+  final String? mediaId;
+  final String? partId;
   final Player player;
   final bool _initiallyEnabled;
   final void Function(String message)? onError;
@@ -701,6 +703,8 @@ class VeilModeSceneController extends ChangeNotifier {
     required this.plexToken,
     this.plexAccountToken,
     required this.ratingKey,
+    this.mediaId,
+    this.partId,
     required this.player,
     required bool initiallyEnabled,
     int audioStreamIndex = 0,
@@ -1244,6 +1248,8 @@ class VeilModeSceneController extends ChangeNotifier {
     try {
       final body = <String, Object?>{
         'ratingKey': ratingKey,
+        if (mediaId != null && mediaId!.isNotEmpty) 'mediaId': mediaId,
+        if (partId != null && partId!.isNotEmpty) 'partId': partId,
         'audioStreamIndex': _audioStreamIndex,
         'playbackPosSec': startPosition.inSeconds < 0 ? 0 : startPosition.inSeconds,
         'paddingSec': _paddingSec,

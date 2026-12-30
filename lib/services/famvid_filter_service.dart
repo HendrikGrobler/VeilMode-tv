@@ -58,6 +58,8 @@ class FamvidFilterController {
   final String plexToken;
   final String? plexAccountToken;
   final String ratingKey;
+  final String? mediaId;
+  final String? partId;
   final String profileId;
   final Map<String, Object?>? _initialFilterRules;
   final int _initialPadMs;
@@ -88,6 +90,8 @@ class FamvidFilterController {
     required this.plexToken,
     this.plexAccountToken,
     required this.ratingKey,
+    this.mediaId,
+    this.partId,
     required this.profileId,
     Map<String, Object?>? filterRules,
     int? padBeforeMs,
@@ -185,6 +189,8 @@ class FamvidFilterController {
             headers: _authHeaders(json: true),
             body: jsonEncode({
               'ratingKey': ratingKey,
+              if (mediaId != null && mediaId!.isNotEmpty) 'mediaId': mediaId,
+              if (partId != null && partId!.isNotEmpty) 'partId': partId,
               'audioStreamIndex': audioStreamIndex,
               'profileId': effectiveProfileId,
               if (effectiveRules != null) 'filterRules': effectiveRules,
@@ -215,8 +221,14 @@ class FamvidFilterController {
         return;
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        appLogger.w('[FamVidTV] Sidecar returned ${response.statusCode}: ${response.body}');
-        onError?.call('FamVidTV sidecar error (${response.statusCode}).');
+        final decoded = _tryDecodeMap(response.body);
+        final msg = decoded?['message'] as String?;
+        appLogger.w('[FamVidTV] Sidecar returned ${response.statusCode}: ${msg ?? response.body}');
+        onError?.call(
+          msg != null && msg.isNotEmpty
+              ? msg
+              : 'FamVidTV sidecar error (${response.statusCode}).',
+        );
         return;
       }
 
