@@ -1620,6 +1620,78 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
                     },
                   ),
                   if (sceneCtrl.isEnabled) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: AppIcon(
+                                (sceneCtrl.isInitializing || sceneCtrl.gatePending)
+                                    ? Symbols.hourglass_top_rounded
+                                    : sceneCtrl.gateSkipped
+                                        ? Symbols.shield_rounded
+                                        : Symbols.radar_rounded,
+                                fill: 1,
+                                size: 18,
+                                color: (sceneCtrl.isInitializing || sceneCtrl.gatePending)
+                                    ? t.textMuted
+                                    : sceneCtrl.gateSkipped
+                                        ? Colors.tealAccent
+                                        : Colors.amber,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(
+                                        'Risk Gate',
+                                        style: TextStyle(
+                                          color: t.text,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        sceneCtrl.gateDecisionLabel,
+                                        style: TextStyle(
+                                          color: (sceneCtrl.isInitializing || sceneCtrl.gatePending)
+                                              ? t.textMuted
+                                              : sceneCtrl.gateSkipped
+                                                  ? Colors.tealAccent
+                                                  : Colors.amber,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    sceneCtrl.gateLevelsSubtitle,
+                                    style: TextStyle(color: t.textMuted, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                     FocusableListTile(
                       leading: AppIcon(
                         Symbols.pause_circle_rounded,

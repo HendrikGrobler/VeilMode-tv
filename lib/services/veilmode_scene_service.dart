@@ -107,6 +107,52 @@ class VeilModeCoverageSpan {
   int get hashCode => Object.hash(startMs, endMs);
 }
 
+class VeilModeGateInfo {
+  final String sexRisk;
+  final String nudityRisk;
+  final String confidence;
+  final bool scanSex;
+  final bool scanNudity;
+  final String? reason;
+
+  const VeilModeGateInfo({
+    required this.sexRisk,
+    required this.nudityRisk,
+    required this.confidence,
+    required this.scanSex,
+    required this.scanNudity,
+    this.reason,
+  });
+
+  factory VeilModeGateInfo.fromJson(Map<String, dynamic> json) {
+    final rawReason = json['reason'];
+    final reason = rawReason is String && rawReason.trim().isNotEmpty ? rawReason.trim() : null;
+    return VeilModeGateInfo(
+      sexRisk: (json['sexRisk'] as String?) ?? 'unknown',
+      nudityRisk: (json['nudityRisk'] as String?) ?? 'unknown',
+      confidence: (json['confidence'] as String?) ?? 'unknown',
+      scanSex: json['scanSex'] == true,
+      scanNudity: json['scanNudity'] == true,
+      reason: reason,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VeilModeGateInfo &&
+          runtimeType == other.runtimeType &&
+          sexRisk == other.sexRisk &&
+          nudityRisk == other.nudityRisk &&
+          confidence == other.confidence &&
+          scanSex == other.scanSex &&
+          scanNudity == other.scanNudity &&
+          reason == other.reason;
+
+  @override
+  int get hashCode => Object.hash(sexRisk, nudityRisk, confidence, scanSex, scanNudity, reason);
+}
+
 enum VeilModeCoverageStatus {
   covered,
   unscannedPending,
@@ -689,6 +735,9 @@ class VeilModeSceneController extends ChangeNotifier {
   bool _pausedForInit = false;
   bool _holdControlledExternally = false;
   bool _gateSkipped = false;
+  bool _gatePending = false;
+  VeilModeGateInfo? _gateInfo;
+  String? _gateReason;
   bool _reconnecting = false;
   bool _disposed = false;
   int _reconnectAttempts = 0;
@@ -763,6 +812,32 @@ class VeilModeSceneController extends ChangeNotifier {
   bool get isEnabled => _enabled;
   String? get sessionId => _sessionId;
   bool get gateSkipped => _gateSkipped;
+  bool get gatePending => _gatePending;
+  VeilModeGateInfo? get gateInfo => _gateInfo;
+  String? get gateReason => _gateReason;
+
+  String get gateDecisionLabel {
+    if (_isInitializing || _gatePending) return 'Checking…';
+    if (_activeBypassGate) return 'Bypassed';
+    if (_gateSkipped) return 'Clean (Skipped)';
+    return 'Scanning';
+  }
+
+  String get gateLevelsSubtitle {
+    final info = _gateInfo;
+    final reason = (info?.reason ?? _gateReason)?.trim();
+    if (info != null) {
+      final levels =
+          'Sexual: ${_titleCaseGateToken(info.sexRisk)} · Nudity: ${_titleCaseGateToken(info.nudityRisk)} · ${_titleCaseGateToken(info.confidence)} conf.';
+      return (reason != null && reason.isNotEmpty) ? '$levels\n$reason' : levels;
+    }
+    if (reason != null && reason.isNotEmpty) {
+      return reason;
+    }
+    if (_activeBypassGate) return 'Risk gate bypassed for this playback';
+    if (_isInitializing || _gatePending) return 'Evaluating metadata risk levels…';
+    return 'Gate risk levels unavailable';
+  }
   int get audioStreamIndex => _audioStreamIndex;
   String? get subtitleStreamId => _subtitleStreamId;
   VeilModeSceneRange? get lastSkippedRange => _lastSkippedRange;
@@ -1052,9 +1127,13 @@ class VeilModeSceneController extends ChangeNotifier {
           if (_applyCoveragePayload(decoded)) {
             shouldNotify = true;
           }
+          if (_applyGatePayload(decoded)) {
+            shouldNotify = true;
+          }
           if (decoded.containsKey('gateSkipped') || decoded.containsKey('gatePending')) {
             final nextGatePending = decoded['gatePending'] == true;
             final nextGateSkipped = decoded['gateSkipped'] == true && !nextGatePending;
+            _gatePending = nextGatePending;
             _gateSkipped = nextGateSkipped;
             shouldNotify = true;
             if (!nextGateSkipped) {
@@ -1238,6 +1317,9 @@ class VeilModeSceneController extends ChangeNotifier {
     _debugState = null;
     _reconnecting = false;
     _gateSkipped = false;
+    _gatePending = false;
+    _gateInfo = null;
+    _gateReason = null;
     _ranges = const [];
     _activeRangeId = null;
     _activeRange = null;
@@ -1327,10 +1409,12 @@ class VeilModeSceneController extends ChangeNotifier {
       _sessionId = sessionId;
       _ranges = _parseRanges(payload['ranges']);
       _applyCoveragePayload(payload);
+      _applyGatePayload(payload);
       final openingGateReady = payload['openingGateReady'] == true;
       final gateSkipped = payload['gateSkipped'] == true;
       final degraded = payload['degraded'] == true;
       _gateSkipped = gateSkipped;
+      _gatePending = false;
       _reconnectAttempts = 0;
 
       _skippedRangeIds.clear();
@@ -2671,23 +2755,52 @@ class VeilModeSceneController extends ChangeNotifier {
       _ranges = _parseRanges(payload['ranges']);
     }
     final coverageUpdated = _applyCoveragePayload(payload);
+    final gateUpdated = _applyGatePayload(payload);
     if ((payload.containsKey('ranges') || coverageUpdated || reconnectedSnapshot) &&
         !_isInitializing) {
       _onPositionTick(player.currentPosition);
     }
-    if (coverageUpdated || reconnectedSnapshot) {
+    if (coverageUpdated || gateUpdated || reconnectedSnapshot) {
       notifyListeners();
     }
 
     final degraded = payload['degraded'] == true;
     if (eventName == 'opening_gate_ready' ||
         (eventName == 'snapshot' && payload['openingGateReady'] == true)) {
+      _gatePending = false;
       if (payload['gateSkipped'] == true) {
         _gateSkipped = true;
         _stopLiveSubscriptions();
       }
       _finishInit(generation, resumePlayback: true, degraded: degraded);
     }
+  }
+
+  bool _applyGatePayload(Map<String, dynamic> payload) {
+    var updated = false;
+    if (payload.containsKey('gate')) {
+      final rawGate = payload['gate'];
+      final nextGate = rawGate is Map<String, dynamic> ? VeilModeGateInfo.fromJson(rawGate) : null;
+      if (_gateInfo != nextGate) {
+        _gateInfo = nextGate;
+        updated = true;
+      }
+    }
+    if (payload.containsKey('gateReason')) {
+      final rawReason = payload['gateReason'];
+      final nextReason = rawReason is String && rawReason.trim().isNotEmpty ? rawReason.trim() : null;
+      if (_gateReason != nextReason) {
+        _gateReason = nextReason;
+        updated = true;
+      }
+    }
+    return updated;
+  }
+
+  static String _titleCaseGateToken(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'Unknown';
+    return trimmed[0].toUpperCase() + trimmed.substring(1).toLowerCase();
   }
 
   bool _applyCoveragePayload(Map<String, dynamic> payload) {
@@ -2721,6 +2834,9 @@ class VeilModeSceneController extends ChangeNotifier {
     _isInitializing = false;
     _reconnecting = false;
     _gateSkipped = false;
+    _gatePending = false;
+    _gateInfo = null;
+    _gateReason = null;
     _activeBypassCache = false;
     _activeBypassGate = false;
     _debugState = null;

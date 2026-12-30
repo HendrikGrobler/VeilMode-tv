@@ -2234,4 +2234,171 @@ void main() {
       expect(fakePlayer.seekCalls, isNot(contains(const Duration(milliseconds: 3_600_250))));
     });
   });
+
+  group('VeilModeGateInfo exposure', () {
+    test('parses gate info from session start, SSE opening_gate_ready, PATCH settings, and resets on stop', () async {
+      final sse = StreamController<List<int>>.broadcast();
+      final sseOpened = Completer<void>();
+      final fakePlayer = _FakePlayer()..posState = Duration.zero;
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '99',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialSkipSex: true,
+        initialNudityMode: 'off',
+        httpClient: MockClient((request) async {
+          if (request.url.path == '/v1/scene/session') {
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-gate-info',
+                'openingGateReady': true,
+                'gateSkipped': true,
+                'gateReason': 'No sexual activity expected',
+                'gate': {
+                  'sexRisk': 'none',
+                  'nudityRisk': 'medium',
+                  'confidence': 'high',
+                  'scanSex': false,
+                  'scanNudity': true,
+                  'reason': 'No sexual activity expected',
+                },
+                'ranges': [],
+                'coveredRanges': [
+                  {'startMs': 0, 'endMs': 600000},
+                ],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/settings')) {
+            return http.Response(
+              jsonEncode({
+                'ok': true,
+                'ranges': [],
+                'gateSkipped': false,
+                'gatePending': false,
+                'gateReason': 'Nudity risk requires scanning',
+                'gate': {
+                  'sexRisk': 'none',
+                  'nudityRisk': 'high',
+                  'confidence': 'medium',
+                  'scanSex': false,
+                  'scanNudity': true,
+                  'reason': 'Nudity risk requires scanning',
+                },
+                'coveredRanges': [],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () => MockClient.streaming(
+          (_, _) async {
+            if (!sseOpened.isCompleted) sseOpened.complete();
+            return http.StreamedResponse(
+              sse.stream,
+              200,
+              headers: {'content-type': 'text/event-stream'},
+            );
+          },
+        ),
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sse.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(startPosition: Duration.zero);
+      expect(ctrl.gateDecisionLabel, 'Clean (Skipped)');
+      expect(ctrl.gateInfo?.sexRisk, 'none');
+      expect(ctrl.gateInfo?.nudityRisk, 'medium');
+      expect(ctrl.gateInfo?.confidence, 'high');
+      expect(
+        ctrl.gateLevelsSubtitle,
+        'Sexual: None · Nudity: Medium · High conf.\nNo sexual activity expected',
+      );
+
+      // Enabling nudity via PATCH updates gate info and switches decision to Scanning
+      await ctrl.setNudityMode('all');
+      expect(ctrl.gateDecisionLabel, 'Scanning');
+      expect(ctrl.gateInfo?.nudityRisk, 'high');
+      expect(
+        ctrl.gateLevelsSubtitle,
+        'Sexual: None · Nudity: High · Medium conf.\nNudity risk requires scanning',
+      );
+
+      // Wait for SSE stream subscription to attach before pushing opening_gate_ready
+      await sseOpened.future;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sse.add(utf8.encode(
+        'event: opening_gate_ready\n'
+        'data: {"generation":1,"gateSkipped":false,"gateReason":"Updated via SSE","gate":{"sexRisk":"low","nudityRisk":"high","confidence":"high","scanSex":true,"scanNudity":true,"reason":"Updated via SSE"},"coveredRanges":[],"failedRanges":[]}\n\n',
+      ));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(ctrl.gateInfo?.sexRisk, 'low');
+      expect(ctrl.gateInfo?.confidence, 'high');
+      expect(
+        ctrl.gateLevelsSubtitle,
+        'Sexual: Low · Nudity: High · High conf.\nUpdated via SSE',
+      );
+
+      // Disabling clears cached gate info and reason
+      await ctrl.setEnabled(false);
+      expect(ctrl.gateInfo, isNull);
+      expect(ctrl.gateReason, isNull);
+    });
+
+    test('shows Bypassed decision label when bypassGate is active', () async {
+      final sse = StreamController<List<int>>.broadcast();
+      final fakePlayer = _FakePlayer()..posState = Duration.zero;
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '100',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        devModeEnabled: true,
+        initialBypassGate: true,
+        httpClient: MockClient((request) async {
+          if (request.url.path == '/v1/scene/session') {
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-bypass',
+                'openingGateReady': true,
+                'gateSkipped': false,
+                'gateReason': 'Bypassed by developer option',
+                'ranges': [],
+                'coveredRanges': [],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () => MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            sse.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          ),
+        ),
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sse.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(startPosition: Duration.zero);
+      expect(ctrl.gateDecisionLabel, 'Bypassed');
+      expect(ctrl.gateLevelsSubtitle, 'Bypassed by developer option');
+    });
+  });
 }
