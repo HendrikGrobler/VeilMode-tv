@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
@@ -60,6 +61,7 @@ class FamvidFilterController {
   final String ratingKey;
   final String? mediaId;
   final String? partId;
+  final Duration partOffset;
   final String profileId;
   final Map<String, Object?>? _initialFilterRules;
   final int _initialPadMs;
@@ -92,6 +94,7 @@ class FamvidFilterController {
     required this.ratingKey,
     this.mediaId,
     this.partId,
+    this.partOffset = Duration.zero,
     required this.profileId,
     Map<String, Object?>? filterRules,
     int? padBeforeMs,
@@ -147,6 +150,11 @@ class FamvidFilterController {
     return '${_padMs}ms · $filterLevelLabel';
   }
 
+  int _toPartRelativeSec(Duration position) {
+    final offsetMs = partOffset.inMilliseconds > 0 ? partOffset.inMilliseconds : 0;
+    return math.max(0, (position.inMilliseconds - offsetMs) ~/ 1000);
+  }
+
   Map<String, String> _authHeaders({bool json = false}) {
     final headers = <String, String>{'X-Plex-Token': plexToken};
     final account = plexAccountToken?.trim();
@@ -196,7 +204,7 @@ class FamvidFilterController {
               if (effectiveRules != null) 'filterRules': effectiveRules,
               if (sendPad) 'padBeforeMs': _padMs,
               if (sendPad) 'padAfterMs': _padMs,
-              'playbackPosSec': startPosition.inSeconds,
+              'playbackPosSec': _toPartRelativeSec(startPosition),
             }),
           )
           .timeout(const Duration(seconds: 12));
@@ -325,7 +333,7 @@ class FamvidFilterController {
     _seekDebounceTimer = Timer(const Duration(milliseconds: 350), () {
       final id = _sessionId;
       if (_disposed || id == null) return;
-      unawaited(_sendSeek(id, position.inSeconds));
+      unawaited(_sendSeek(id, _toPartRelativeSec(position)));
     });
   }
 

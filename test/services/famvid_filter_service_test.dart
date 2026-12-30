@@ -1824,5 +1824,250 @@ void main() {
       expect(capturedSceneBody?['mediaId'], '29071');
       expect(capturedSceneBody?['partId'], '29281');
     });
+
+    test('stacked multi-part movie translates timestamps between movie time and part time', () async {
+      final fakePlayer = _FakePlayer()
+        ..posState = const Duration(minutes: 75)
+        ..durationState = const Duration(minutes: 120)
+        ..playingState = true;
+      final filterBodies = <Map<String, dynamic>>[];
+      final sceneBodies = <Map<String, dynamic>>[];
+      final sseCtrl = StreamController<List<int>>.broadcast();
+
+      final filterCtrl = FamvidFilterController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '999',
+        mediaId: '2',
+        partId: '202',
+        partOffset: const Duration(minutes: 60),
+        profileId: 'family_default',
+        player: fakePlayer,
+        httpClient: MockClient((req) async {
+          if (req.body.isNotEmpty) {
+            filterBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          }
+          return http.Response(
+            jsonEncode({
+              'sessionId': 'f-part2',
+              'cached': true,
+              'status': 'complete',
+              'muteWindows': [],
+            }),
+            200,
+          );
+        }),
+      );
+
+      final sceneCtrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '999',
+        mediaId: '2',
+        partId: '202',
+        partOffset: const Duration(minutes: 60),
+        partDuration: const Duration(minutes: 60),
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        initialPauseOnUnscanned: true,
+        initialPauseForRecap: false,
+        httpClient: MockClient((req) async {
+          if (req.body.isNotEmpty) {
+            sceneBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          }
+          if (req.url.path == '/v1/scene/session') {
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-part2',
+                'openingGateReady': true,
+                'gateSkipped': false,
+                // Part-relative: 0..30 min covered, 15..16 min flagged
+                'ranges': [
+                  {
+                    'rangeId': 'r1',
+                    'category': 'sexual_activity',
+                    'startMs': 900_000,
+                    'endMs': 960_000,
+                    'rawStartMs': 902_000,
+                    'rawEndMs': 958_000,
+                    'recap': 'Skipped scene.',
+                  },
+                ],
+                'coveredRanges': [
+                  {'startMs': 0, 'endMs': 1_800_000},
+                ],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () => MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            sseCtrl.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          ),
+        ),
+      );
+      addTearDown(() {
+        filterCtrl.dispose();
+        sceneCtrl.dispose();
+        unawaited(sseCtrl.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await filterCtrl.start(startPosition: const Duration(minutes: 75));
+      expect(filterBodies.first['playbackPosSec'], 900);
+      filterCtrl.notifySeek(const Duration(minutes: 80));
+
+      await sceneCtrl.initializeIfEnabled(startPosition: const Duration(minutes: 75));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Outbound start position is part-relative (75m - 60m = 15m = 900s)
+      expect(sceneBodies.first['playbackPosSec'], 900);
+      // Inbound ranges and coverage are shifted to movie-relative (+60m = +3,600,000ms)
+      expect(sceneCtrl.ranges.single.startMs, 4_500_000);
+      expect(sceneCtrl.ranges.single.endMs, 4_560_000);
+      expect(sceneCtrl.ranges.single.rawStartMs, 4_502_000);
+      expect(sceneCtrl.ranges.single.rawEndMs, 4_558_000);
+      expect(sceneCtrl.coveredRanges, const [
+        VeilModeCoverageSpan(startMs: 3_600_000, endMs: 5_400_000),
+      ]);
+      // 75m is inside covered [60m, 90m) so playback must NOT pause for unscanned
+      expect(sceneCtrl.unscannedPauseActive, isFalse);
+
+      // Auto-skip seeks to movie-relative endMs + 250ms landing buffer (76:00.250 = 4,560,250ms)
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(fakePlayer.seekCalls, contains(const Duration(milliseconds: 4_560_250)));
+
+      // Seek to 80m sends part-relative 1200s on both filter and scene controllers
+      sceneCtrl.notifySeek(const Duration(minutes: 80));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(filterBodies.last['positionSec'], 1200);
+      expect(sceneBodies.last['positionSec'], 1200);
+    });
+
+    test('404 session recreation preserves owned unscanned pause and auto-resumes when ready', () async {
+      final fakePlayer = _FakePlayer()
+        ..posState = Duration.zero
+        ..durationState = const Duration(minutes: 5)
+        ..playingState = true;
+      var sessionCount = 0;
+      var sseAttempt = 0;
+      final sse2 = StreamController<List<int>>.broadcast();
+      final sse3 = StreamController<List<int>>.broadcast();
+
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '404-test',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        initialPauseOnUnscanned: true,
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/v1/scene/session') {
+            sessionCount += 1;
+            if (sessionCount == 1) {
+              return http.Response(
+                jsonEncode({
+                  'sessionId': 's-1',
+                  'openingGateReady': true,
+                  'gateSkipped': false,
+                  'ranges': [],
+                  'coveredRanges': [
+                    {'startMs': 0, 'endMs': 60_000},
+                  ],
+                  'failedRanges': [],
+                }),
+                200,
+              );
+            }
+            // Recreated session after sidecar restart returns full coverage ready
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-2',
+                'openingGateReady': true,
+                'gateSkipped': false,
+                'ranges': [],
+                'coveredRanges': [
+                  {'startMs': 0, 'endMs': 300_000},
+                ],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/seek')) {
+            return http.Response('{"error":"NOT_FOUND"}', 404);
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () {
+          sseAttempt += 1;
+          if (sseAttempt == 1) {
+            final s1 = StreamController<List<int>>.broadcast();
+            return MockClient.streaming((_, _) async {
+              unawaited(s1.close());
+              return http.StreamedResponse(
+                s1.stream,
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              );
+            });
+          }
+          if (sseAttempt == 2) {
+            return MockClient.streaming((_, _) async {
+              return http.StreamedResponse(
+                sse2.stream,
+                404,
+                headers: {'content-type': 'text/plain'},
+              );
+            });
+          }
+          return MockClient.streaming((_, _) async {
+            return http.StreamedResponse(
+              sse3.stream,
+              200,
+              headers: {'content-type': 'text/event-stream'},
+            );
+          });
+        },
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sse2.close());
+        unawaited(sse3.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(
+        startPosition: Duration.zero,
+        holdControlledExternally: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      fakePlayer.emitPlaying(true);
+
+      // Enter unscanned pause at 90s (scene detection owns the pause)
+      fakePlayer.emitPosition(const Duration(seconds: 90));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(fakePlayer.playingState, isFalse);
+
+      // Wait for SSE reconnect (1s backoff) -> hits 404 -> recreates s-2 with coverage -> auto-resumes!
+      await Future<void>.delayed(const Duration(milliseconds: 1150));
+      expect(sessionCount, 2);
+      expect(fakePlayer.playingState, isTrue);
+      expect(ctrl.unscannedPauseActive, isFalse);
+
+      // Manual pause followed by 404 seek recreation must NOT auto-resume playback
+      fakePlayer.emitPlaying(false);
+      ctrl.notifySeek(const Duration(seconds: 95));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(sessionCount, 3);
+      expect(fakePlayer.playingState, isFalse);
+    });
   });
 }

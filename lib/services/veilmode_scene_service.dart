@@ -37,11 +37,11 @@ class VeilModeSceneRange {
     this.hasAftermath = false,
   });
 
-  factory VeilModeSceneRange.fromJson(Map<String, dynamic> json) {
+  factory VeilModeSceneRange.fromJson(Map<String, dynamic> json, {int offsetMs = 0}) {
     final rawRecap = json['recap'];
     final recap = rawRecap is String && rawRecap.trim().isNotEmpty ? rawRecap.trim() : null;
-    final startMs = (json['startMs'] as num).toInt();
-    final endMs = (json['endMs'] as num).toInt();
+    final startMs = (json['startMs'] as num).toInt() + offsetMs;
+    final endMs = (json['endMs'] as num).toInt() + offsetMs;
     final rawCats = json['categories'];
     final categories = rawCats is List
         ? rawCats.whereType<String>().where((c) => c.isNotEmpty).toList(growable: false)
@@ -52,8 +52,8 @@ class VeilModeSceneRange {
       category: (json['category'] as String?) ?? 'sexual_activity',
       startMs: startMs,
       endMs: endMs,
-      rawStartMs: (json['rawStartMs'] as num?)?.toInt() ?? startMs,
-      rawEndMs: (json['rawEndMs'] as num?)?.toInt() ?? endMs,
+      rawStartMs: ((json['rawStartMs'] as num?)?.toInt() ?? (json['startMs'] as num).toInt()) + offsetMs,
+      rawEndMs: ((json['rawEndMs'] as num?)?.toInt() ?? (json['endMs'] as num).toInt()) + offsetMs,
       recap: recap,
       sceneCount: (rawCount != null && rawCount > 0) ? rawCount : 1,
       categories: categories,
@@ -88,10 +88,10 @@ class VeilModeCoverageSpan {
     required this.endMs,
   });
 
-  factory VeilModeCoverageSpan.fromJson(Map<String, dynamic> json) {
+  factory VeilModeCoverageSpan.fromJson(Map<String, dynamic> json, {int offsetMs = 0}) {
     return VeilModeCoverageSpan(
-      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
-      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      startMs: ((json['startMs'] as num?)?.toInt() ?? 0) + offsetMs,
+      endMs: ((json['endMs'] as num?)?.toInt() ?? 0) + offsetMs,
     );
   }
 
@@ -607,6 +607,8 @@ class VeilModeSceneController extends ChangeNotifier {
   final String ratingKey;
   final String? mediaId;
   final String? partId;
+  final Duration partOffset;
+  final Duration? partDuration;
   final Player player;
   final bool _initiallyEnabled;
   final void Function(String message)? onError;
@@ -705,6 +707,8 @@ class VeilModeSceneController extends ChangeNotifier {
     required this.ratingKey,
     this.mediaId,
     this.partId,
+    this.partOffset = Duration.zero,
+    this.partDuration,
     required this.player,
     required bool initiallyEnabled,
     int audioStreamIndex = 0,
@@ -867,7 +871,7 @@ class VeilModeSceneController extends ChangeNotifier {
         if (resumeAfterScrub) {
           final status = evaluateCoverageAtPosition(
             posMs: pos.inMilliseconds,
-            durationMs: player.state.duration.inMilliseconds,
+            durationMs: _effectiveCoverageDurationMs,
             coveredRanges: _coveredRanges,
             failedRanges: _failedRanges,
             gateSkipped: _gateSkipped,
@@ -1000,6 +1004,17 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
+  int get _partOffsetMs => partOffset.inMilliseconds > 0 ? partOffset.inMilliseconds : 0;
+
+  int _toPartRelativeSec(Duration position) =>
+      math.max(0, (position.inMilliseconds - _partOffsetMs) ~/ 1000);
+
+  int get _effectiveCoverageDurationMs {
+    final pDur = partDuration?.inMilliseconds ?? 0;
+    if (pDur > 0) return _partOffsetMs + pDur;
+    return player.state.duration.inMilliseconds;
+  }
+
   Map<String, String> _authHeaders({bool json = false}) {
     final headers = <String, String>{'X-Plex-Token': plexToken};
     final account = plexAccountToken?.trim();
@@ -1016,7 +1031,7 @@ class VeilModeSceneController extends ChangeNotifier {
     try {
       final body = <String, Object?>{
         ...patch,
-        'positionSec': math.max(0, player.currentPosition.inSeconds),
+        'positionSec': _toPartRelativeSec(player.currentPosition),
       };
       final res = await _httpClient
           .patch(
@@ -1191,6 +1206,7 @@ class VeilModeSceneController extends ChangeNotifier {
     required Duration startPosition,
     required bool pauseDuringInit,
     required bool showInitBanner,
+    bool inheritPausedForInit = false,
     bool bypassCache = false,
     bool? bypassGateOverride,
   }) async {
@@ -1201,7 +1217,9 @@ class VeilModeSceneController extends ChangeNotifier {
       return;
     }
 
-    if (pauseDuringInit && player.state.playing) {
+    if (inheritPausedForInit) {
+      _pausedForInit = true;
+    } else if (pauseDuringInit && player.state.playing) {
       _pausedForInit = true;
       try {
         await player.pause();
@@ -1251,7 +1269,7 @@ class VeilModeSceneController extends ChangeNotifier {
         if (mediaId != null && mediaId!.isNotEmpty) 'mediaId': mediaId,
         if (partId != null && partId!.isNotEmpty) 'partId': partId,
         'audioStreamIndex': _audioStreamIndex,
-        'playbackPosSec': startPosition.inSeconds < 0 ? 0 : startPosition.inSeconds,
+        'playbackPosSec': _toPartRelativeSec(startPosition),
         'paddingSec': _paddingSec,
         'enabledCategories': _enabledCategoriesList(),
         'nudityMode': _nudityMode,
@@ -1472,7 +1490,7 @@ class VeilModeSceneController extends ChangeNotifier {
       _progressTimer = Timer.periodic(const Duration(seconds: 15), (_) {
         final id = _sessionId;
         if (_disposed || !_enabled || _gateSkipped || id == null || generation != _requestGeneration) return;
-        unawaited(_sendProgress(id, player.currentPosition.inSeconds));
+        unawaited(_sendProgress(id, player.currentPosition));
       });
     }
     if (_sseSubscription == null &&
@@ -1691,7 +1709,7 @@ class VeilModeSceneController extends ChangeNotifier {
     if (_disposed || !_enabled || !_hasCoverageTelemetry) return;
     final status = evaluateCoverageAtPosition(
       posMs: posMs,
-      durationMs: player.state.duration.inMilliseconds,
+      durationMs: _effectiveCoverageDurationMs,
       coveredRanges: _coveredRanges,
       failedRanges: _failedRanges,
       gateSkipped: _gateSkipped,
@@ -1780,7 +1798,7 @@ class VeilModeSceneController extends ChangeNotifier {
     final steadyLeadMs = computeSteadyCoverageLeadMs(player.state.rate);
     final status = evaluateCoverageAtPosition(
       posMs: position.inMilliseconds,
-      durationMs: player.state.duration.inMilliseconds,
+      durationMs: _effectiveCoverageDurationMs,
       coveredRanges: _coveredRanges,
       failedRanges: _failedRanges,
       gateSkipped: _gateSkipped,
@@ -1801,7 +1819,7 @@ class VeilModeSceneController extends ChangeNotifier {
           // Only clear override and re-arm once forward steady-lead headroom is also covered.
           final forwardStatus = evaluateCoverageAtPosition(
             posMs: position.inMilliseconds,
-            durationMs: player.state.duration.inMilliseconds,
+            durationMs: _effectiveCoverageDurationMs,
             coveredRanges: _coveredRanges,
             failedRanges: _failedRanges,
             gateSkipped: _gateSkipped,
@@ -1923,7 +1941,7 @@ class VeilModeSceneController extends ChangeNotifier {
     _seekDebounceTimer = Timer(const Duration(milliseconds: 350), () {
       final id = _sessionId;
       if (_disposed || !_enabled || id == null) return;
-      unawaited(_sendSeek(id, position.inSeconds));
+      unawaited(_sendSeek(id, position));
     });
   }
 
@@ -2065,7 +2083,7 @@ class VeilModeSceneController extends ChangeNotifier {
       _lastTickPosMs = targetMs;
       final sid = _sessionId;
       if (sid != null) {
-        unawaited(_sendProgress(sid, targetMs ~/ 1000));
+        unawaited(_sendProgress(sid, Duration(milliseconds: targetMs)));
       }
       await Future<void>.delayed(const Duration(milliseconds: 80));
       if (_disposed || !_enabled || token != _transitionToken) {
@@ -2396,47 +2414,52 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
-  Future<void> _sendProgress(String sessionId, int positionSec) async {
+  void _recreateSessionAfter404(Duration startPosition) {
+    final ownedPause =
+        _pausedForInit || (_unscannedPauseActive && _unscannedPauseWasPlaying);
+    final showBanner = _isInitializing || ownedPause;
+    if (_openingGateCompleter == null || _openingGateCompleter!.isCompleted) {
+      _holdControlledExternally = false;
+    }
+    unawaited(_startSession(
+      startPosition: startPosition,
+      pauseDuringInit: false,
+      showInitBanner: showBanner,
+      inheritPausedForInit: ownedPause,
+      bypassCache: _activeBypassCache,
+      bypassGateOverride: _activeBypassGate,
+    ));
+  }
+
+  Future<void> _sendProgress(String sessionId, Duration position) async {
     try {
       final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/progress'),
             headers: _authHeaders(json: true),
-            body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
+            body: jsonEncode({'positionSec': _toPartRelativeSec(position)}),
           )
           .timeout(const Duration(seconds: 5));
       if (res.statusCode == 404 && !_disposed && _enabled && _sessionId == sessionId) {
         appLogger.w('[VeilModeScene] Session expired on sidecar (404); recreating');
-        unawaited(_startSession(
-          startPosition: player.currentPosition,
-          pauseDuringInit: false,
-          showInitBanner: false,
-          bypassCache: _activeBypassCache,
-          bypassGateOverride: _activeBypassGate,
-        ));
+        _recreateSessionAfter404(player.currentPosition);
       }
     } catch (e) {
       appLogger.d('[VeilModeScene] Progress update failed: $e');
     }
   }
 
-  Future<void> _sendSeek(String sessionId, int positionSec) async {
+  Future<void> _sendSeek(String sessionId, Duration position) async {
     try {
       final res = await _httpClient
           .post(
             Uri.parse('$sidecarBaseUrl/v1/scene/session/$sessionId/seek'),
             headers: _authHeaders(json: true),
-            body: jsonEncode({'positionSec': positionSec < 0 ? 0 : positionSec}),
+            body: jsonEncode({'positionSec': _toPartRelativeSec(position)}),
           )
           .timeout(const Duration(seconds: 5));
       if (res.statusCode == 404 && !_disposed && _enabled && _sessionId == sessionId) {
-        unawaited(_startSession(
-          startPosition: Duration(seconds: positionSec < 0 ? 0 : positionSec),
-          pauseDuringInit: false,
-          showInitBanner: false,
-          bypassCache: _activeBypassCache,
-          bypassGateOverride: _activeBypassGate,
-        ));
+        _recreateSessionAfter404(position);
       }
     } catch (e) {
       appLogger.d('[VeilModeScene] Seek notification failed: $e');
@@ -2477,13 +2500,7 @@ class VeilModeSceneController extends ChangeNotifier {
         if (streamed.statusCode == 404) {
           releaseSseClient();
           appLogger.w('[VeilModeScene] SSE returned 404; recreating session');
-          unawaited(_startSession(
-            startPosition: player.currentPosition,
-            pauseDuringInit: false,
-            showInitBanner: _isInitializing,
-            bypassCache: _activeBypassCache,
-            bypassGateOverride: _activeBypassGate,
-          ));
+          _recreateSessionAfter404(player.currentPosition);
           return;
         }
         if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
@@ -2840,23 +2857,25 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
-  static List<VeilModeSceneRange> _parseRanges(Object? raw) {
+  List<VeilModeSceneRange> _parseRanges(Object? raw) {
     if (raw is! List) return const [];
+    final offsetMs = _partOffsetMs;
     final out = <VeilModeSceneRange>[];
     for (final item in raw) {
       if (item is Map<String, dynamic>) {
-        out.add(VeilModeSceneRange.fromJson(item));
+        out.add(VeilModeSceneRange.fromJson(item, offsetMs: offsetMs));
       }
     }
     return out;
   }
 
-  static List<VeilModeCoverageSpan> _parseCoverageSpans(Object? raw) {
+  List<VeilModeCoverageSpan> _parseCoverageSpans(Object? raw) {
     if (raw is! List) return const [];
+    final offsetMs = _partOffsetMs;
     final out = <VeilModeCoverageSpan>[];
     for (final item in raw) {
       if (item is Map<String, dynamic>) {
-        out.add(VeilModeCoverageSpan.fromJson(item));
+        out.add(VeilModeCoverageSpan.fromJson(item, offsetMs: offsetMs));
       }
     }
     return out;
