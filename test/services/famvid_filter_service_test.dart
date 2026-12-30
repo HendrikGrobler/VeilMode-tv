@@ -2069,5 +2069,169 @@ void main() {
       expect(sessionCount, 3);
       expect(fakePlayer.playingState, isFalse);
     });
+
+    test('404 during recap pause resumes playback when recreated session is ready', () async {
+      final fakePlayer = _FakePlayer()
+        ..posState = const Duration(seconds: 10)
+        ..durationState = const Duration(minutes: 5)
+        ..playingState = true;
+      var sessionCount = 0;
+      final sse1 = StreamController<List<int>>.broadcast();
+      final sse2 = StreamController<List<int>>.broadcast();
+      var sseAttempt = 0;
+
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: '404-recap',
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        initialPauseForRecap: true,
+        initialPauseOnUnscanned: true,
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/v1/scene/session') {
+            sessionCount += 1;
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-recap-$sessionCount',
+                'openingGateReady': true,
+                'gateSkipped': false,
+                'ranges': sessionCount == 1
+                    ? [
+                        {
+                          'rangeId': 'r-recap',
+                          'category': 'sexual_activity',
+                          'startMs': 10_000,
+                          'endMs': 20_000,
+                          'rawStartMs': 10_000,
+                          'rawEndMs': 20_000,
+                          'recap': 'They talk briefly.',
+                        },
+                      ]
+                    : [],
+                'coveredRanges': [
+                  {'startMs': 0, 'endMs': 300_000},
+                ],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/progress')) {
+            return http.Response('{"error":"NOT_FOUND"}', 404);
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () {
+          sseAttempt += 1;
+          final s = sseAttempt == 1 ? sse1 : sse2;
+          return MockClient.streaming(
+            (_, _) async => http.StreamedResponse(
+              s.stream,
+              200,
+              headers: {'content-type': 'text/event-stream'},
+            ),
+          );
+        },
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sse1.close());
+        unawaited(sse2.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(startPosition: const Duration(seconds: 10));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(sessionCount, 2);
+      expect(fakePlayer.playingState, isTrue);
+    });
+
+    test('disabling scene detection during unscanned pause resumes playback and Part 1 skip clamps to partDuration', () async {
+      final fakePlayer = _FakePlayer()
+        ..posState = Duration.zero
+        ..durationState = const Duration(minutes: 120)
+        ..playingState = true;
+      final sse = StreamController<List<int>>.broadcast();
+
+      final ctrl = VeilModeSceneController(
+        sidecarUrl: 'https://scene.example.com',
+        plexToken: 'tok',
+        ratingKey: 'part1-clamp',
+        partOffset: Duration.zero,
+        partDuration: const Duration(minutes: 60),
+        player: fakePlayer,
+        initiallyEnabled: true,
+        initialShowGateStatus: false,
+        initialPauseOnUnscanned: true,
+        initialPauseForRecap: false,
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/v1/scene/session') {
+            return http.Response(
+              jsonEncode({
+                'sessionId': 's-p1',
+                'openingGateReady': true,
+                'gateSkipped': false,
+                'ranges': [
+                  {
+                    'rangeId': 'r-end-p1',
+                    'category': 'sexual_activity',
+                    'startMs': 3_590_000,
+                    'endMs': 3_600_000,
+                    'rawStartMs': 3_590_000,
+                    'rawEndMs': 3_600_000,
+                    'recap': 'End of part 1.',
+                  },
+                ],
+                'coveredRanges': [
+                  {'startMs': 0, 'endMs': 300_000},
+                  {'startMs': 3_540_000, 'endMs': 3_600_000},
+                ],
+                'failedRanges': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"ok":true}', 200);
+        }),
+        sseClientFactory: () => MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            sse.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          ),
+        ),
+      );
+      addTearDown(() {
+        ctrl.dispose();
+        unawaited(sse.close());
+        fakePlayer.fakeStreams.close();
+      });
+
+      await ctrl.initializeIfEnabled(
+        startPosition: Duration.zero,
+        holdControlledExternally: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      fakePlayer.emitPlaying(true);
+
+      // Pause on unscanned region at 10m, then disable scene detection -> must resume playback!
+      fakePlayer.emitPosition(const Duration(minutes: 10));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.unscannedPauseActive, isTrue);
+      expect(fakePlayer.playingState, isFalse);
+
+      await ctrl.setEnabled(false);
+      expect(fakePlayer.playingState, isTrue);
+
+      // Re-enable and jump to end-of-Part-1 scene -> seek clamps to 60:00 (not 60:00.250)
+      await ctrl.setEnabled(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      fakePlayer.emitPosition(const Duration(milliseconds: 3_592_000));
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(fakePlayer.seekCalls, contains(const Duration(milliseconds: 3_600_000)));
+      expect(fakePlayer.seekCalls, isNot(contains(const Duration(milliseconds: 3_600_250))));
+    });
   });
 }

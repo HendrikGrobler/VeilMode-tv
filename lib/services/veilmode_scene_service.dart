@@ -1964,7 +1964,7 @@ class VeilModeSceneController extends ChangeNotifier {
     final wasPlaying = overrideWasPlaying ?? player.state.playing;
     final curPosMs = player.currentPosition.inMilliseconds;
     final alreadyInside = curPosMs >= match.startMs;
-    final durMs = player.state.duration.inMilliseconds;
+    final durMs = _effectiveCoverageDurationMs;
     final targetMs = durMs > 0
         ? (match.endMs + 250).clamp(0, durMs)
         : match.endMs + 250;
@@ -2414,9 +2414,14 @@ class VeilModeSceneController extends ChangeNotifier {
     }
   }
 
+  bool get _hasOwnedAutoPause =>
+      _pausedForInit ||
+      (_unscannedPauseActive && _unscannedPauseWasPlaying) ||
+      _recapPauseActive ||
+      _resumeAfterScrub;
+
   void _recreateSessionAfter404(Duration startPosition) {
-    final ownedPause =
-        _pausedForInit || (_unscannedPauseActive && _unscannedPauseWasPlaying);
+    final ownedPause = _hasOwnedAutoPause;
     final showBanner = _isInitializing || ownedPause;
     if (_openingGateCompleter == null || _openingGateCompleter!.isCompleted) {
       _holdControlledExternally = false;
@@ -2707,8 +2712,11 @@ class VeilModeSceneController extends ChangeNotifier {
 
   Future<void> _stopSession({required bool resumeIfPausedForInit}) async {
     ++_requestGeneration;
+    final openingGateCompleted =
+        _openingGateCompleter == null || _openingGateCompleter!.isCompleted;
+    final canResumeOwnedPause = !_holdControlledExternally || openingGateCompleted;
     final shouldResume =
-        resumeIfPausedForInit && !_holdControlledExternally && _pausedForInit;
+        resumeIfPausedForInit && canResumeOwnedPause && _hasOwnedAutoPause;
     _pausedForInit = false;
     _isInitializing = false;
     _reconnecting = false;
@@ -2751,9 +2759,6 @@ class VeilModeSceneController extends ChangeNotifier {
     _unscannedPauseSawPaused = false;
     _unscannedPauseWasPlaying = false;
     _unscannedPauseStartedAt = null;
-    if (!_isScrubbing) {
-      _resumeAfterScrub = false;
-    }
     _unscannedOverrideActive = false;
     _coveredRanges = const [];
     _failedRanges = const [];
