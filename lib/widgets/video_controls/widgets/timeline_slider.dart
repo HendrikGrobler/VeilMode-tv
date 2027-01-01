@@ -22,6 +22,7 @@ class TimelineSlider extends StatefulWidget {
   final List<BufferRange> bufferRanges;
   final List<BufferRange> scannedRanges;
   final List<BufferRange> failedRanges;
+  final List<BufferRange> skipRanges;
   final List<MediaChapter> chapters;
   final bool chaptersLoaded;
   final bool showChapterMarkersOnTimeline;
@@ -59,6 +60,7 @@ class TimelineSlider extends StatefulWidget {
     this.bufferRanges = const [],
     this.scannedRanges = const [],
     this.failedRanges = const [],
+    this.skipRanges = const [],
     required this.chapters,
     required this.chaptersLoaded,
     this.showChapterMarkersOnTimeline = true,
@@ -398,6 +400,23 @@ class _TimelineSliderState extends State<TimelineSlider> {
                 ),
               ),
             ),
+            if (widget.skipRanges.isNotEmpty)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: _sliderPadding),
+                    child: CustomPaint(
+                      painter: SkipRangePainter(
+                        skipRanges: widget.skipRanges,
+                        duration: widget.duration,
+                        chapters: widget.chaptersLoaded && widget.showChapterMarkersOnTimeline
+                            ? widget.chapters
+                            : const [],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             // Tooltip layer: a permanent child so showing/hiding the tooltip
             // never changes the structure around the slider.
             Positioned.fill(

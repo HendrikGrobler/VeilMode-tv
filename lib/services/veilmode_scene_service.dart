@@ -2751,16 +2751,17 @@ class VeilModeSceneController extends ChangeNotifier {
       return;
     }
 
-    if (payload.containsKey('ranges')) {
+    final rangesUpdated = payload.containsKey('ranges');
+    if (rangesUpdated) {
       _ranges = _parseRanges(payload['ranges']);
     }
     final coverageUpdated = _applyCoveragePayload(payload);
     final gateUpdated = _applyGatePayload(payload);
-    if ((payload.containsKey('ranges') || coverageUpdated || reconnectedSnapshot) &&
+    if ((rangesUpdated || coverageUpdated || reconnectedSnapshot) &&
         !_isInitializing) {
       _onPositionTick(player.currentPosition);
     }
-    if (coverageUpdated || gateUpdated || reconnectedSnapshot) {
+    if (rangesUpdated || coverageUpdated || gateUpdated || reconnectedSnapshot) {
       notifyListeners();
     }
 

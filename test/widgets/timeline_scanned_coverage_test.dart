@@ -68,12 +68,53 @@ void main() {
     });
   });
 
+  group('SkipRangePainter', () {
+    test('shouldRepaint reacts to skipRanges changes', () {
+      const dur = Duration(hours: 2);
+      const skipsA = [BufferRange(start: Duration(minutes: 10), end: Duration(minutes: 10, seconds: 5))];
+      const skipsB = [BufferRange(start: Duration(minutes: 10), end: Duration(minutes: 11))];
+
+      final base = SkipRangePainter(skipRanges: skipsA, duration: dur);
+      final same = SkipRangePainter(skipRanges: skipsA, duration: dur);
+      final changed = SkipRangePainter(skipRanges: skipsB, duration: dur);
+
+      expect(base.shouldRepaint(same), isFalse);
+      expect(changed.shouldRepaint(base), isTrue);
+    });
+
+    test('paint handles short 5s range in 2h movie, chapter splits, and zero duration', () {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      SkipRangePainter(
+        skipRanges: const [
+          BufferRange(start: Duration(minutes: 10), end: Duration(minutes: 10, seconds: 5)),
+          BufferRange(start: Duration(minutes: 59, seconds: 50), end: Duration(minutes: 60, seconds: 10)),
+        ],
+        duration: const Duration(hours: 2),
+        chapters: [
+          MediaChapter(id: 1, title: 'Ch 1', startTimeOffset: 0, endTimeOffset: 3_600_000),
+          MediaChapter(id: 2, title: 'Ch 2', startTimeOffset: 3_600_000, endTimeOffset: 7_200_000),
+        ],
+      ).paint(canvas, const Size(400, 24));
+      recorder.endRecording().dispose();
+
+      final zeroRecorder = ui.PictureRecorder();
+      final zeroCanvas = Canvas(zeroRecorder);
+      SkipRangePainter(
+        skipRanges: const [BufferRange(start: Duration.zero, end: Duration(seconds: 5))],
+        duration: Duration.zero,
+      ).paint(zeroCanvas, const Size(400, 24));
+      zeroRecorder.endRecording().dispose();
+    });
+  });
+
   group('VideoTimelineBar VeilMode coverage integration', () {
     Future<(VeilModeSceneController, StreamController<List<int>>, FakeSyncPlayer)> createSession(
       WidgetTester tester, {
       bool enabled = true,
       bool gateSkipped = false,
       bool includeCoverage = true,
+      List<Map<String, dynamic>> initialRanges = const [],
     }) async {
       final player = FakeSyncPlayer(position: const Duration(seconds: 10), duration: const Duration(minutes: 10));
       final sse = StreamController<List<int>>.broadcast();
@@ -91,7 +132,7 @@ void main() {
                 'sessionId': 's-bar',
                 'openingGateReady': true,
                 'gateSkipped': gateSkipped,
-                'ranges': [],
+                'ranges': initialRanges,
                 if (includeCoverage) ...{
                   'coveredRanges': [
                     {'startMs': 0, 'endMs': 60_000},
@@ -173,6 +214,91 @@ void main() {
       );
     });
 
+    testWidgets('shows cached and live scene_update skipRanges even when coverage is unchanged', (tester) async {
+      final (ctrl, sse, player) = await createSession(
+        tester,
+        initialRanges: [
+          {
+            'rangeId': 'cached-1',
+            'category': 'sexual_activity',
+            'startMs': 30_000,
+            'endMs': 45_000,
+            'rawStartMs': 30_000,
+            'rawEndMs': 45_000,
+          },
+        ],
+      );
+      addTearDown(() async {
+        ctrl.dispose();
+        await sse.close();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              child: VideoTimelineBar(
+                player: player,
+                chapters: const [],
+                chaptersLoaded: true,
+                veilModeScene: ctrl,
+                onSeek: (_) {},
+                onSeekEnd: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      var slider = tester.widget<TimelineSlider>(find.byType(TimelineSlider));
+      expect(
+        slider.skipRanges,
+        const [BufferRange(start: Duration(seconds: 30), end: Duration(seconds: 45))],
+      );
+
+      // Emit scene_update with NO coverage change -> must still notify and paint new skip range
+      await tester.runAsync(() async {
+        _emitSse(sse, 'scene_update', {
+          'sessionId': 's-bar',
+          'ranges': [
+            {
+              'rangeId': 'cached-1',
+              'category': 'sexual_activity',
+              'startMs': 30_000,
+              'endMs': 45_000,
+              'rawStartMs': 30_000,
+              'rawEndMs': 45_000,
+            },
+            {
+              'rangeId': 'live-2',
+              'category': 'nudity',
+              'startMs': 180_000,
+              'endMs': 195_000,
+              'rawStartMs': 180_000,
+              'rawEndMs': 195_000,
+            },
+          ],
+          'coveredRanges': [
+            {'startMs': 0, 'endMs': 60_000},
+          ],
+          'failedRanges': [],
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pump();
+
+      slider = tester.widget<TimelineSlider>(find.byType(TimelineSlider));
+      expect(
+        slider.skipRanges,
+        const [
+          BufferRange(start: Duration(seconds: 30), end: Duration(seconds: 45)),
+          BufferRange(start: Duration(seconds: 180), end: Duration(seconds: 195)),
+        ],
+      );
+    });
+
     testWidgets('passes empty coverage lists when disabled, gateSkipped, or no telemetry', (tester) async {
       for (final mode in ['disabled', 'gateSkipped', 'noTelemetry']) {
         final (ctrl, sse, player) = await createSession(
@@ -180,6 +306,16 @@ void main() {
           enabled: mode != 'disabled',
           gateSkipped: mode == 'gateSkipped',
           includeCoverage: mode != 'noTelemetry',
+          initialRanges: [
+            {
+              'rangeId': 'r1',
+              'category': 'sexual_activity',
+              'startMs': 60_000,
+              'endMs': 90_000,
+              'rawStartMs': 60_000,
+              'rawEndMs': 90_000,
+            },
+          ],
         );
 
         await tester.pumpWidget(
@@ -204,6 +340,15 @@ void main() {
         final slider = tester.widget<TimelineSlider>(find.byType(TimelineSlider));
         expect(slider.scannedRanges, isEmpty, reason: 'mode=$mode');
         expect(slider.failedRanges, isEmpty, reason: 'mode=$mode');
+        if (mode == 'noTelemetry') {
+          expect(
+            slider.skipRanges,
+            const [BufferRange(start: Duration(seconds: 60), end: Duration(seconds: 90))],
+            reason: 'cached/detected skips should show even without coverage telemetry',
+          );
+        } else {
+          expect(slider.skipRanges, isEmpty, reason: 'mode=$mode');
+        }
 
         await tester.runAsync(() async {
           ctrl.dispose();

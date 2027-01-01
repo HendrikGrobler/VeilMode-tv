@@ -178,7 +178,7 @@ class VideoTimelineBar extends StatelessWidget {
   Widget _buildSlider(Duration position, Duration duration, List<BufferRange> bufferRanges) {
     final scene = veilModeScene;
     if (scene == null) {
-      return _buildTimelineSlider(position, duration, bufferRanges, const [], const []);
+      return _buildTimelineSlider(position, duration, bufferRanges, const [], const [], const []);
     }
     return ListenableBuilder(
       listenable: scene,
@@ -202,7 +202,17 @@ class VideoTimelineBar extends StatelessWidget {
                   ),
               ]
             : const <BufferRange>[];
-        return _buildTimelineSlider(position, duration, bufferRanges, scannedRanges, failedRanges);
+        final showSkips = scene.isEnabled && !scene.gateSkipped;
+        final skipRanges = showSkips
+            ? [
+                for (final r in scene.ranges)
+                  BufferRange(
+                    start: Duration(milliseconds: r.startMs),
+                    end: Duration(milliseconds: r.endMs),
+                  ),
+              ]
+            : const <BufferRange>[];
+        return _buildTimelineSlider(position, duration, bufferRanges, scannedRanges, failedRanges, skipRanges);
       },
     );
   }
@@ -213,6 +223,7 @@ class VideoTimelineBar extends StatelessWidget {
     List<BufferRange> bufferRanges,
     List<BufferRange> scannedRanges,
     List<BufferRange> failedRanges,
+    List<BufferRange> skipRanges,
   ) {
     return TimelineSlider(
       position: position,
@@ -220,6 +231,7 @@ class VideoTimelineBar extends StatelessWidget {
       bufferRanges: bufferRanges,
       scannedRanges: scannedRanges,
       failedRanges: failedRanges,
+      skipRanges: skipRanges,
       chapters: chapters,
       chaptersLoaded: chaptersLoaded,
       showChapterMarkersOnTimeline: showChapterMarkersOnTimeline,
